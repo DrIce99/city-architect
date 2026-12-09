@@ -88,7 +88,7 @@ matematiche da `libm`, nessuna data nei file. `cargo test` controlla gli hash go
 | `roads` | arterie tra porte e nuclei, strade secondarie e vicoli, ognuna con la sua larghezza; forma per quartiere: `organico`, `radiale`, `ortogonale` |
 | `walls` | mura: `nessuna`, `centro`, `parziale` o `tutta` (`auto` sceglie dalla dimensione), con porte, torri e via di ronda |
 | `lots` | isolati tra le strade, lotti con fronte su strada (dimensioni da densità e larghezza della strada), cortili, piazze e verde |
-| `buildings` | un edificio per lotto: impronta rettangolare con arretramenti dalla densità, piani, uso (casa, bottega, locanda, fattoria), letti e postazioni di lavoro per piano |
+| `buildings` | un edificio per lotto: impronta con la forma del lotto e arretramenti dalla densità, piani, uso (casa, bottega, locanda, fattoria), letti e postazioni di lavoro per piano |
 | `atlas` | `generated/atlante.json`: tutto ciò che la città contiene, con ID stabili, versione e hash per voce |
 | `export` | scrive nei file region: strade pavimentate e spianate, ponti, mura con torri e porte, terrazzamenti, guscio degli edifici |
 

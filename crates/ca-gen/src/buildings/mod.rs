@@ -1,9 +1,10 @@
-//! Fase 4: un edificio per lotto, per ora un parallelepipedo allineato agli assi.
+//! Fase 4: un edificio per lotto.
 //!
-//! Per ogni lotto: impronta rettangolare dentro il lotto con distanze da strada e confini che
-//! dipendono dalla densità, numero di piani, uso (casa, bottega, locanda, fattoria) in base a
-//! quartiere e strada, e da lì letti e postazioni di lavoro per piano.
-//! Le forme irregolari arriveranno dopo: qui contano i dati.
+//! Per ogni lotto: l'impronta segue la forma del lotto, meno le distanze da strada e confini
+//! (che dipendono dalla densità); il fronte è limitato a `max_width` con un taglio
+//! perpendicolare alla strada e si tolgono punte e strisce più strette di `min_side`.
+//! Poi numero di piani, uso (casa, bottega, locanda, fattoria) in base a quartiere e strada,
+//! e da lì letti e postazioni di lavoro per piano.
 
 use crate::ctx::TerrainCtx;
 use crate::grid::distance;
@@ -115,10 +116,14 @@ pub struct Building {
     pub district: Option<String>,
     /// "casa" | "bottega" | "locanda" | "fattoria"
     pub r#use: String,
-    /// Impronta [x0, z0, x1, z1], estremi compresi, coordinate assolute.
+    /// Rettangolo che contiene l'impronta [x0, z0, x1, z1], estremi compresi, coordinate assolute.
     pub footprint: [i32; 4],
     pub width: u32,
     pub depth: u32,
+    /// Blocchi coperti dall'impronta.
+    pub area: u32,
+    /// Impronta vera, segue la forma del lotto: righe [z, x0, x1].
+    pub rows: Vec<Row>,
     /// Lato della facciata: "nord" | "sud" | "est" | "ovest"
     pub facing: String,
     /// Cella della porta, sul bordo dell'impronta dal lato della strada [x, z].
@@ -167,36 +172,125 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
-/// Rettangolo più grande fatto di celle `ok` (istogrammi per riga). Restituisce
-/// (x0, z0, x1, z1) estremi compresi, in coordinate locali.
-fn largest_rect(w: usize, h: usize, ok: &[bool]) -> Option<(usize, usize, usize, usize)> {
-    let mut hist = vec![0usize; w];
-    let mut best: Option<(usize, (usize, usize, usize, usize))> = None;
+/// Apertura morfologica con un quadrato k×k: restano solo le celle che stanno in almeno un
+/// quadrato k×k tutto dentro `ok`. Toglie punte e strisce più strette di k, conserva il
+/// contorno del lotto dove è abbastanza largo.
+fn open_square(w: usize, h: usize, ok: &[bool], k: usize) -> Vec<bool> {
+    let mut out = vec![false; w * h];
+    if k == 0 || w < k || h < k {
+        return out;
+    }
+    let sw = w + 1;
+    let mut s = vec![0u32; sw * (h + 1)];
     for z in 0..h {
         for x in 0..w {
-            hist[x] = if ok[z * w + x] { hist[x] + 1 } else { 0 };
+            s[(z + 1) * sw + x + 1] =
+                u32::from(ok[z * w + x]) + s[z * sw + x + 1] + s[(z + 1) * sw + x] - s[z * sw + x];
         }
-        let mut stack: Vec<usize> = Vec::new();
-        for x in 0..=w {
-            let cur = if x < w { hist[x] } else { 0 };
-            while let Some(&top) = stack.last() {
-                if hist[top] <= cur {
-                    break;
-                }
-                stack.pop();
-                let height = hist[top];
-                let left = stack.last().map_or(0, |&l| l + 1);
-                let area = height * (x - left);
-                if area > 0 && best.is_none_or(|b| area > b.0) {
-                    best = Some((area, (left, z + 1 - height, x - 1, z)));
-                }
-            }
-            if x < w {
-                stack.push(x);
+    }
+    let full = (k * k) as u32;
+    // differenze 2D per segnare l'unione dei quadrati validi
+    let mut d = vec![0i32; sw * (h + 1)];
+    for z in 0..=h - k {
+        for x in 0..=w - k {
+            let sum =
+                s[(z + k) * sw + x + k] + s[z * sw + x] - s[z * sw + x + k] - s[(z + k) * sw + x];
+            if sum == full {
+                d[z * sw + x] += 1;
+                d[z * sw + x + k] -= 1;
+                d[(z + k) * sw + x] -= 1;
+                d[(z + k) * sw + x + k] += 1;
             }
         }
     }
-    best.map(|b| b.1)
+    for z in 0..h {
+        let mut run = 0i32;
+        for x in 0..w {
+            run += d[z * sw + x];
+            if z > 0 {
+                // somma verticale cumulata nella riga sopra
+                d[z * sw + x] = run + d[(z - 1) * sw + x];
+            } else {
+                d[z * sw + x] = run;
+            }
+            out[z * w + x] = d[z * sw + x] > 0;
+        }
+    }
+    out
+}
+
+/// Componente 4-connessa più grande (a parità, la prima in ordine di scansione).
+fn largest_component(w: usize, h: usize, mask: &[bool]) -> Vec<bool> {
+    let (_, comps) = crate::grid::components(w, h, mask);
+    let mut out = vec![false; w * h];
+    if let Some(best) = comps
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.len().cmp(&b.1.len()).then(b.0.cmp(&a.0)))
+        .map(|c| c.1)
+    {
+        for &c in best {
+            out[c as usize] = true;
+        }
+    }
+    out
+}
+
+/// Profondità di ogni cella della maschera: 1 sul bordo (un vicino su 8 fuori), poi +1 a
+/// ogni anello verso l'interno. 0 fuori maschera.
+pub fn cheb_depth(w: usize, h: usize, mask: &[bool]) -> Vec<u32> {
+    let mut d = vec![0u32; w * h];
+    let inm = |x: i32, z: i32| {
+        x >= 0
+            && z >= 0
+            && (x as usize) < w
+            && (z as usize) < h
+            && mask[z as usize * w + x as usize]
+    };
+    let mut front: Vec<usize> = Vec::new();
+    for c in (0..w * h).filter(|&c| mask[c]) {
+        let (x, z) = ((c % w) as i32, (c / w) as i32);
+        let edge = (-1..=1).any(|dz| (-1..=1).any(|dx| !inm(x + dx, z + dz)));
+        if edge {
+            d[c] = 1;
+            front.push(c);
+        }
+    }
+    let mut k = 1;
+    while !front.is_empty() {
+        k += 1;
+        let mut next = Vec::new();
+        for &c in &front {
+            let (x, z) = ((c % w) as i32, (c / w) as i32);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    if inm(x + dx, z + dz) {
+                        let n = (z + dz) as usize * w + (x + dx) as usize;
+                        if d[n] == 0 {
+                            d[n] = k;
+                            next.push(n);
+                        }
+                    }
+                }
+            }
+        }
+        next.sort_unstable();
+        front = next;
+    }
+    d
+}
+
+/// Righe dell'impronta: [z, x0, x1] in coordinate assolute, estremi compresi.
+pub type Row = [i32; 3];
+
+impl Building {
+    /// Celle dell'impronta (x, z), assolute.
+    pub fn cells(&self) -> Vec<(i32, i32)> {
+        self.rows
+            .iter()
+            .flat_map(|r| (r[1]..=r[2]).map(move |x| (x, r[0])))
+            .collect()
+    }
 }
 
 pub fn generate(
@@ -226,8 +320,15 @@ pub fn generate(
     }
     struct Draft {
         lot: usize,
+        /// celle dell'impronta (indici globali), in ordine di scansione
+        cells: Vec<usize>,
+        /// rettangolo contenitore [x0, z0, x1, z1]
         rect: [usize; 4],
+        /// cella della porta e direzione verso la strada
+        door: usize,
         facing: (i32, i32),
+        /// profondità interna massima (distanza di Chebyshev dal bordo)
+        thick: u32,
         dens: f64,
         jit: f64,
     }
@@ -265,51 +366,118 @@ pub fn generate(
             }
         }
         let (d_side, _) = distance(lw, lh, &src, None);
-        let fit = |side: f64, front: f64| {
-            let ok: Vec<bool> = (0..lw * lh)
-                .map(|k| {
-                    let gi = (bz0 + k / lw) * w + bx0 + k % lw;
-                    inside[k]
-                        && d_side[k] as f64 > side
+        // asse del fronte: perpendicolare alla direzione verso la strada
+        let (tx, tz) = (-lot.facing[1], lot.facing[0]);
+        let mw = p.max_width.max(p.min_side as f64);
+        let k = p.min_side.max(1);
+        // impronta: il lotto meno gli arretramenti, con la sua forma; fronte limitato a
+        // max_width con un taglio perpendicolare alla strada; via punte e strisce sottili
+        let fit = |side: f64, front: f64| -> Option<Vec<bool>> {
+            let mut ok: Vec<bool> = (0..lw * lh)
+                .map(|c| {
+                    let gi = (bz0 + c / lw) * w + bx0 + c % lw;
+                    inside[c]
+                        && d_side[c] as f64 > side
                         && d_road[gi] as f64 > front
                         && (d_road[gi] as f64) <= front + maxd + 0.5
                 })
                 .collect();
-            largest_rect(lw, lh, &ok)
+            let proj = |c: usize| (c % lw) as f64 * tx + (c / lw) as f64 * tz;
+            let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+            for c in (0..lw * lh).filter(|&c| ok[c]) {
+                lo = lo.min(proj(c));
+                hi = hi.max(proj(c));
+            }
+            if hi - lo + 1.0 > mw {
+                let mid = (lo + hi) / 2.0;
+                for c in 0..lw * lh {
+                    if ok[c] && (proj(c) - mid).abs() > mw / 2.0 {
+                        ok[c] = false;
+                    }
+                }
+            }
+            let m = largest_component(lw, lh, &open_square(lw, lh, &ok, k));
+            (m.iter().filter(|&&b| b).count() >= k * k).then_some(m)
         };
-        let rect = fit(side, front)
-            .filter(|r| r.2 + 1 - r.0 >= p.min_side && r.3 + 1 - r.1 >= p.min_side)
-            .or_else(|| {
-                fit(0.0, front.min(1.0))
-                    .filter(|r| r.2 + 1 - r.0 >= p.min_side && r.3 + 1 - r.1 >= p.min_side)
-            });
-        let Some((rx0, rz0, rx1, rz1)) = rect else {
+        let Some(mask) = fit(side, front).or_else(|| fit(0.0, front.min(1.0))) else {
             stats.empty_lots += 1;
             continue;
         };
-        let mut r = [bx0 + rx0, bz0 + rz0, bx0 + rx1, bz0 + rz1];
-        // facciata verso la strada: asse dominante della direzione del lotto
-        let facing = if lot.facing[0].abs() >= lot.facing[1].abs() {
+        let at = |lx: i32, lz: i32| -> bool {
+            lx >= 0
+                && lz >= 0
+                && (lx as usize) < lw
+                && (lz as usize) < lh
+                && mask[lz as usize * lw + lx as usize]
+        };
+        const DIRS: [(i32, i32); 4] = [(0, -1), (0, 1), (1, 0), (-1, 0)];
+        // porta: cella di bordo che dà sulla strada, la più vicina alla strada e al centro del fronte
+        let pref = if lot.facing[0].abs() >= lot.facing[1].abs() {
             (lot.facing[0].signum() as i32, 0)
         } else {
             (0, lot.facing[1].signum() as i32)
         };
-        // fronte troppo lungo: si accorcia restando centrato
-        let mw = p.max_width.max(p.min_side as f64) as usize;
-        if facing.0 == 0 && r[2] + 1 - r[0] > mw {
-            let c = (r[0] + r[2]) / 2;
-            r[0] = c - mw / 2;
-            r[2] = r[0] + mw - 1;
-        } else if facing.1 == 0 && r[3] + 1 - r[1] > mw {
-            let c = (r[1] + r[3]) / 2;
-            r[1] = c - mw / 2;
-            r[3] = r[1] + mw - 1;
+        let fcen = {
+            let v: Vec<f64> = (0..lw * lh)
+                .filter(|&c| mask[c])
+                .map(|c| (c % lw) as f64 * tx + (c / lw) as f64 * tz)
+                .collect();
+            v.iter().sum::<f64>() / v.len() as f64
+        };
+        let mut best: Option<(f64, usize, (i32, i32))> = None;
+        for c in (0..lw * lh).filter(|&c| mask[c]) {
+            let (lx, lz) = ((c % lw) as i32, (c / lw) as i32);
+            let outs = DIRS.iter().filter(|d| !at(lx + d.0, lz + d.1)).count();
+            if outs != 1 {
+                continue; // niente porte negli angoli
+            }
+            for &(dx, dz) in &DIRS {
+                if at(lx + dx, lz + dz) {
+                    continue;
+                }
+                // dietro la porta una cella interna (non di muro)
+                let (ix, iz) = (lx - dx, lz - dz);
+                if !(-1..=1).all(|a| (-1..=1).all(|b| at(ix + a, iz + b))) {
+                    continue;
+                }
+                let (gx, gz) = (bx0 as i32 + lx + dx, bz0 as i32 + lz + dz);
+                if gx < 0 || gz < 0 || gx >= w as i32 || gz >= h as i32 {
+                    continue;
+                }
+                let gi = gz as usize * w + gx as usize;
+                let off = ((lx as f64 * tx + lz as f64 * tz) - fcen).abs();
+                let score =
+                    d_road[gi] as f64 * 4.0 + off + if (dx, dz) == pref { 0.0 } else { 6.0 };
+                if best.is_none_or(|b| score < b.0) {
+                    best = Some((score, c, (dx, dz)));
+                }
+            }
+        }
+        let Some((_, dc, facing)) = best else {
+            stats.empty_lots += 1;
+            continue;
+        };
+        // profondità interna (Chebyshev) per i piani
+        let thick = cheb_depth(lw, lh, &mask).into_iter().max().unwrap_or(0);
+        let cells: Vec<usize> = (0..lw * lh)
+            .filter(|&c| mask[c])
+            .map(|c| (bz0 + c / lw) * w + bx0 + c % lw)
+            .collect();
+        let (mut r0, mut r1, mut r2, mut r3) = (usize::MAX, usize::MAX, 0, 0);
+        for &c in &cells {
+            r0 = r0.min(c % w);
+            r2 = r2.max(c % w);
+            r1 = r1.min(c / w);
+            r3 = r3.max(c / w);
         }
         let jit = hash2_f64(bseed, lot.anchor[0] as i64, lot.anchor[1] as i64);
         drafts.push(Draft {
             lot: li,
-            rect: r,
+            cells,
+            rect: [r0, r1, r2, r3],
+            door: (bz0 + dc / lw) * w + bx0 + dc % lw,
             facing,
+            thick,
             dens,
             jit,
         });
@@ -370,7 +538,7 @@ pub fn generate(
             } else {
                 0.0
             };
-            let size = ((d.rect[2] - d.rect[0] + 1) * (d.rect[3] - d.rect[1] + 1)) as f64 / 100.0;
+            let size = d.cells.len() as f64 / 100.0;
             (front + near + size.min(2.0) + 0.3 * d.jit, k)
         })
         .collect();
@@ -398,32 +566,22 @@ pub fn generate(
         let lot = &u.lots[d.lot];
         let r = d.rect;
         let (bw, bd) = ((r[2] - r[0] + 1) as u32, (r[3] - r[1] + 1) as u32);
+        let area = d.cells.len() as u32;
         let use_ = uses[k];
         let mut floors = lerp(p.floors.edge, p.floors.center, d.dens) + (d.jit - 0.5);
-        if bw.min(bd) < 7 {
+        // corpo stretto (meno di 7 blocchi nel punto più largo): al massimo due piani
+        if d.thick < 4 {
             floors = floors.min(2.0);
         }
         if use_ == "fattoria" {
             floors = floors.min(2.0);
         }
         let floors = (floors.round() as u32).clamp(1, p.max_floors.max(1));
-        // porta: al centro del lato sulla strada
         let (fx, fz) = d.facing;
-        let door = if fx != 0 {
-            let x = if fx > 0 { r[2] } else { r[0] };
-            [x, (r[1] + r[3]) / 2]
-        } else {
-            let z = if fz > 0 { r[3] } else { r[1] };
-            [(r[0] + r[2]) / 2, z]
-        };
+        let door = [d.door % w, d.door / w];
         // quota: quella della strada davanti alla porta se il terreno lo consente,
         // altrimenti la mediana del suolo sotto l'impronta
-        let mut ys: Vec<i32> = Vec::new();
-        for z in r[1]..=r[3] {
-            for x in r[0]..=r[2] {
-                ys.push(t.ground_y(z * w + x));
-            }
-        }
+        let mut ys: Vec<i32> = d.cells.iter().map(|&c| t.ground_y(c)).collect();
         ys.sort_unstable();
         let median = ys[ys.len() / 2];
         let ox = (door[0] as i32 + fx).clamp(0, w as i32 - 1) as usize;
@@ -436,7 +594,22 @@ pub fn generate(
         };
 
         // letti e postazioni per piano
-        let interior = (bw.saturating_sub(2) * bd.saturating_sub(2)).max(1) as f64;
+        // pavimento interno: celle non sul muro (tutti e 4 i vicini nell'impronta)
+        let has = |c: usize| d.cells.binary_search(&c).is_ok();
+        let interior = d
+            .cells
+            .iter()
+            .filter(|&&c| {
+                c % w > 0
+                    && c % w + 1 < w
+                    && has(c - 1)
+                    && has(c + 1)
+                    && c >= w
+                    && has(c - w)
+                    && has(c + w)
+            })
+            .count()
+            .max(1) as f64;
         let mut fl = Vec::new();
         for level in 0..floors {
             let (u_, beds, guest, work) = match (use_, level) {
@@ -459,8 +632,7 @@ pub fn generate(
                     "abitazione",
                     (interior / p.bed_area) as u32,
                     0,
-                    (1 + (lot.area.saturating_sub((bw * bd) as usize) as f64 / p.field_area)
-                        as u32)
+                    (1 + (lot.area.saturating_sub(area as usize) as f64 / p.field_area) as u32)
                         .min(6),
                 ),
                 (_, _) => ("fienile", 0, 0, 0),
@@ -490,9 +662,14 @@ pub fn generate(
         let guest: u32 = fl.iter().map(|f| f.guest_beds).sum();
         let work: u32 = fl.iter().map(|f| f.workplaces).sum();
         let id = format!("ed{}", out.len() + 1);
-        for z in r[1]..=r[3] {
-            for x in r[0]..=r[2] {
-                raster.data[z * w + x] = (out.len() + 1).min(65535) as u16;
+        let (ox, oz) = (t.origin[0], t.origin[1]);
+        let mut rows: Vec<Row> = Vec::new();
+        for &c in &d.cells {
+            raster.data[c] = (out.len() + 1).min(65535) as u16;
+            let (x, z) = ((c % w) as i32 + ox, (c / w) as i32 + oz);
+            match rows.last_mut() {
+                Some(rw) if rw[0] == z && rw[2] + 1 == x => rw[2] = x,
+                _ => rows.push([z, x, x]),
             }
         }
         let side = match (fx, fz) {
@@ -505,8 +682,7 @@ pub fn generate(
         stats.beds += beds;
         stats.guest_beds += guest;
         stats.workplaces += work;
-        stats.floor_area += (bw * bd * floors) as u64;
-        let (ox, oz) = (t.origin[0], t.origin[1]);
+        stats.floor_area += (area * floors) as u64;
         out.push(Building {
             id,
             lot: lot.id.clone(),
@@ -520,6 +696,8 @@ pub fn generate(
             ],
             width: bw,
             depth: bd,
+            area,
+            rows,
             facing: side.into(),
             door: [door[0] as i32 + ox, door[1] as i32 + oz],
             base_y,

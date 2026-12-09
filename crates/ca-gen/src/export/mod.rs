@@ -2,10 +2,10 @@
 //!
 //! Strade pavimentate e spianate (ponti sull'acqua), mura con torri e porte, terrazzamenti
 //! sotto gli edifici e un guscio semplice per ogni edificio (muri, solai, finestre, porta,
-//! scala a pioli, tetto a capanna). Il mondo di partenza non si tocca: le region modificate
+//! scala a pioli, tetto a padiglione), con la forma dell'impronta. Il mondo di partenza non si tocca: le region modificate
 //! vanno in una cartella a parte, da copiare nel mondo dopo un backup.
 
-use crate::buildings::Building;
+use crate::buildings::{cheb_depth, Building};
 use crate::ctx::TerrainCtx;
 use crate::lots::{kind, rasterize_roads_w};
 use crate::roads::RoadEdge;
@@ -15,7 +15,7 @@ use ca_core::rng::hash2;
 use ca_core::{Raster, Result};
 use ca_mca::edit::{BlockState, World};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -137,14 +137,6 @@ impl Mat<'_> {
     }
 }
 
-fn stairs(name: &str, facing: &str) -> BlockState {
-    BlockState::new(name)
-        .with("facing", facing)
-        .with("half", "bottom")
-        .with("shape", "straight")
-        .with("waterlogged", "false")
-}
-
 /// Svuota la colonna sopra `y` fino a `y + h` (solo i blocchi non d'aria).
 fn clear_above(wd: &mut World, x: i32, y: i32, z: i32, h: i32) -> Result<()> {
     let air = BlockState::air();
@@ -182,15 +174,25 @@ pub fn export(
     // --- terrazzamenti sotto gli edifici: impronta + una cella, dentro il lotto ---
     if p.terraces {
         for bd in u.buildings {
-            let [x0, z0, x1, z1] = bd.footprint;
-            for az in z0 - 1..=z1 + 1 {
-                for ax in x0 - 1..=x1 + 1 {
+            let inner_set: BTreeSet<(i32, i32)> = bd.cells().into_iter().collect();
+            let mut ring: BTreeSet<(i32, i32)> = BTreeSet::new();
+            for &(x, z) in &inner_set {
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        if !inner_set.contains(&(x + dx, z + dz)) {
+                            ring.insert((x + dx, z + dz));
+                        }
+                    }
+                }
+            }
+            for (ax, az) in inner_set.iter().chain(ring.iter()).copied() {
+                {
                     let (cx, cz) = (ax - ox, az - oz);
                     if cx < 0 || cz < 0 || cx >= w as i32 || cz >= h as i32 {
                         continue;
                     }
                     let i = cz as usize * w + cx as usize;
-                    let inner = ax >= x0 && ax <= x1 && az >= z0 && az <= z1;
+                    let inner = inner_set.contains(&(ax, az));
                     if !inner && u.kind.data[i] != kind::LOTTO && u.kind.data[i] != kind::CORTILE {
                         continue;
                     }
@@ -339,6 +341,49 @@ pub fn export(
     Ok(st)
 }
 
+const DIRS: [(i32, i32); 4] = [(0, -1), (0, 1), (1, 0), (-1, 0)];
+
+fn dir_name(d: (i32, i32)) -> &'static str {
+    match d {
+        (0, -1) => "north",
+        (0, 1) => "south",
+        (1, 0) => "east",
+        _ => "west",
+    }
+}
+
+/// Senso antiorario visto dall'alto (nord → ovest → sud → est).
+fn ccw(d: (i32, i32)) -> (i32, i32) {
+    (d.1, -d.0)
+}
+
+/// Forma di una scala come la calcola il gioco, guardando le scale vicine alla stessa quota.
+fn stair_shape(f: &BTreeMap<(i32, i32), (i32, i32)>, c: (i32, i32), d: (i32, i32)) -> &'static str {
+    let can_take = |face: (i32, i32)| f.get(&(c.0 + face.0, c.1 + face.1)) != Some(&d);
+    if let Some(&d2) = f.get(&(c.0 + d.0, c.1 + d.1)) {
+        if (d2.0 == 0) != (d.0 == 0) && can_take((-d2.0, -d2.1)) {
+            return if d2 == ccw(d) {
+                "outer_left"
+            } else {
+                "outer_right"
+            };
+        }
+    }
+    if let Some(&d3) = f.get(&(c.0 - d.0, c.1 - d.1)) {
+        if (d3.0 == 0) != (d.0 == 0) && can_take(d3) {
+            return if d3 == ccw(d) {
+                "inner_left"
+            } else {
+                "inner_right"
+            };
+        }
+    }
+    "straight"
+}
+
+/// Piani oltre i quali il tetto a padiglione si appiattisce.
+const ROOF_CAP: u32 = 7;
+
 fn shell(
     wd: &mut World,
     bd: &Building,
@@ -347,8 +392,24 @@ fn shell(
     _b: &TerrainBundle,
 ) -> Result<()> {
     let [x0, z0, x1, z1] = bd.footprint;
+    let (lw, lh) = ((x1 - x0 + 1) as usize, (z1 - z0 + 1) as usize);
+    let cells = bd.cells();
+    let mut mask = vec![false; lw * lh];
+    for &(x, z) in &cells {
+        mask[(z - z0) as usize * lw + (x - x0) as usize] = true;
+    }
+    let li = |x: i32, z: i32| -> Option<usize> {
+        (x >= x0 && x <= x1 && z >= z0 && z <= z1)
+            .then(|| (z - z0) as usize * lw + (x - x0) as usize)
+    };
+    let inm = |x: i32, z: i32| li(x, z).is_some_and(|i| mask[i]);
+    // profondità: 1 = muro (un vicino su 8 fuori), 2+ = interno
+    let depth = cheb_depth(lw, lh, &mask);
+    let dep = |x: i32, z: i32| li(x, z).map_or(0, |i| depth[i]);
+    let is_wall = |x: i32, z: i32| dep(x, z) == 1;
+
     let y0 = bd.base_y;
-    let fh = (bd.height / bd.floors.max(1)) as i32;
+    let fh = (bd.height / bd.floors.max(1)).max(1) as i32;
     let top = y0 + bd.height as i32;
     let air = BlockState::air();
     let ground_wall = if bd.r#use == "bottega" || bd.r#use == "locanda" {
@@ -361,51 +422,71 @@ fn shell(
     let floor = m.get("pavimento");
     let window = m.get("finestra");
     let (dx, dz) = (bd.door[0], bd.door[1]);
-    // pavimento e volume libero
-    for z in z0..=z1 {
-        for x in x0..=x1 {
-            wd.set(x, y0, z, &floor)?;
-            for y in y0 + 1..=top + 1 {
-                wd.set(x, y, z, &air)?;
+    let roof_top = top + ROOF_CAP as i32 + 1;
+
+    // pilastri d'angolo: dove il muro gira e almeno un lato prosegue dritto per 2 blocchi
+    let is_corner = |x: i32, z: i32| -> bool {
+        if !is_wall(x, z) {
+            return false;
+        }
+        let wn: Vec<(i32, i32)> = DIRS
+            .iter()
+            .copied()
+            .filter(|d| is_wall(x + d.0, z + d.1))
+            .collect();
+        let straight = wn.len() == 2 && wn[0].0 == -wn[1].0 && wn[0].1 == -wn[1].1;
+        if straight || wn.is_empty() {
+            return false;
+        }
+        wn.iter()
+            .any(|d| is_wall(x + 2 * d.0, z + 2 * d.1) && is_wall(x + 3 * d.0, z + 3 * d.1))
+    };
+
+    for &(x, z) in &cells {
+        // pavimento e volume libero
+        wd.set(x, y0, z, &floor)?;
+        for y in y0 + 1..=roof_top {
+            wd.set(x, y, z, &air)?;
+        }
+        let wall = is_wall(x, z);
+        let post = is_corner(x, z);
+        // lato esterno, se uno solo: lì le finestre
+        let outs: Vec<(i32, i32)> = DIRS
+            .iter()
+            .copied()
+            .filter(|d| !inm(x + d.0, z + d.1))
+            .collect();
+        for y in y0 + 1..top {
+            let level = (y - y0 - 1) / fh;
+            let in_floor = (y - y0) % fh == 0;
+            if wall {
+                let along = match outs.first() {
+                    Some(d) if d.0 == 0 => x,
+                    _ => z,
+                };
+                let win = !post
+                    && outs.len() == 1
+                    && (y - y0) % fh == 2
+                    && along.rem_euclid(3) == 1
+                    && !((x - dx).abs() <= 1 && (z - dz).abs() <= 1);
+                let blk = if post {
+                    &corner
+                } else if win {
+                    &window
+                } else if level == 0 {
+                    &ground_wall
+                } else {
+                    &upper
+                };
+                wd.set(x, y, z, blk)?;
+            } else if in_floor {
+                wd.set(x, y, z, &floor)?;
             }
         }
+        // soffitto dell'ultimo piano
+        wd.set(x, top, z, &floor)?;
     }
-    let edge = |x: i32, z: i32| x == x0 || x == x1 || z == z0 || z == z1;
-    let is_corner = |x: i32, z: i32| (x == x0 || x == x1) && (z == z0 || z == z1);
-    // muri, solai, finestre
-    for z in z0..=z1 {
-        for x in x0..=x1 {
-            for y in y0 + 1..=top {
-                let level = (y - y0 - 1) / fh.max(1);
-                let in_floor = (y - y0) % fh.max(1) == 0 && y < top;
-                if edge(x, z) {
-                    let along = if z == z0 || z == z1 { x - x0 } else { z - z0 };
-                    let win = !is_corner(x, z)
-                        && (y - y0) % fh.max(1) == 2
-                        && along % 3 == 1
-                        && !((x - dx).abs() <= 1 && (z - dz).abs() <= 1);
-                    let blk = if is_corner(x, z) {
-                        corner.clone()
-                    } else if win {
-                        window.clone()
-                    } else if level == 0 {
-                        ground_wall.clone()
-                    } else {
-                        upper.clone()
-                    };
-                    wd.set(x, y, z, &blk)?;
-                } else if in_floor {
-                    wd.set(x, y, z, &floor)?;
-                }
-            }
-        }
-    }
-    // soffitto dell'ultimo piano
-    for z in z0..=z1 {
-        for x in x0..=x1 {
-            wd.set(x, top, z, &floor)?;
-        }
-    }
+
     // porta verso l'esterno
     let facing = match bd.facing.as_str() {
         "nord" => "north",
@@ -423,72 +504,75 @@ fn shell(
     };
     wd.set(dx, y0 + 1, dz, &door("lower"))?;
     wd.set(dx, y0 + 2, dz, &door("upper"))?;
-    // scala a pioli nell'angolo opposto alla porta, con il buco nei solai
-    if bd.floors > 1 && x1 - x0 >= 3 && z1 - z0 >= 3 {
-        let lx = if dx - x0 > x1 - dx { x0 + 1 } else { x1 - 1 };
-        let (lz, lf) = if dz - z0 > z1 - dz {
-            (z0 + 1, "south")
-        } else {
-            (z1 - 1, "north")
-        };
-        let ladder = m
-            .get("scala")
-            .with("facing", lf)
-            .with("waterlogged", "false");
-        for y in y0 + 1..top {
-            wd.set(lx, y, lz, &ladder)?;
-        }
-    }
-    // tetto a capanna lungo il lato lungo, con scale; le testate chiuse dal muro dei piani
-    let along_x = x1 - x0 >= z1 - z0;
-    let roof = m.get("tetto");
-    let ridge = m.get("colmo");
-    let roof_name = roof.name.clone();
-    let (a0, a1) = if along_x { (z0, z1) } else { (x0, x1) };
-    let mut k = 0;
-    loop {
-        let (lo, hi) = (a0 + k, a1 - k);
-        if lo > hi {
-            break;
-        }
-        let y = top + 1 + k;
-        let span: Vec<i32> = if along_x {
-            (x0..=x1).collect()
-        } else {
-            (z0..=z1).collect()
-        };
-        for &s in &span {
-            let (cl, ch) = if along_x {
-                ((s, lo), (s, hi))
-            } else {
-                ((lo, s), (hi, s))
-            };
-            if lo == hi {
-                wd.set(cl.0, y, cl.1, &ridge)?;
-            } else {
-                let (fl, fh_) = if along_x {
-                    ("south", "north")
-                } else {
-                    ("east", "west")
-                };
-                wd.set(cl.0, y, cl.1, &stairs(&roof_name, fl))?;
-                wd.set(ch.0, y, ch.1, &stairs(&roof_name, fh_))?;
-                if hi - lo == 1 {
-                    // colmo doppio: niente buco in cima
+
+    // scala a pioli contro un muro, la più lontana dalla porta, con il buco nei solai
+    if bd.floors > 1 {
+        let mut best: Option<(i32, (i32, i32), (i32, i32))> = None;
+        for &(x, z) in &cells {
+            if dep(x, z) < 2 || ((x - dx).abs() <= 2 && (z - dz).abs() <= 2) {
+                continue;
+            }
+            for &d in &DIRS {
+                if is_wall(x + d.0, z + d.1) && !is_corner(x + d.0, z + d.1) {
+                    let far = (x - dx).abs() + (z - dz).abs();
+                    if best.is_none_or(|b| far > b.0) {
+                        // la scala guarda lontano dal muro
+                        best = Some((far, (x, z), (-d.0, -d.1)));
+                    }
                 }
             }
         }
-        // testate
-        for c in lo + 1..hi {
-            let (e0, e1) = if along_x {
-                ((x0, c), (x1, c))
-            } else {
-                ((c, z0), (c, z1))
-            };
-            wd.set(e0.0, y, e0.1, &upper)?;
-            wd.set(e1.0, y, e1.1, &upper)?;
+        if let Some((_, (lx, lz), lf)) = best {
+            let ladder = m
+                .get("scala")
+                .with("facing", dir_name(lf))
+                .with("waterlogged", "false");
+            for y in y0 + 1..top {
+                wd.set(lx, y, lz, &ladder)?;
+            }
         }
-        k += 1;
+    }
+
+    // tetto a padiglione che segue l'impronta: ogni anello verso l'interno sale di uno;
+    // oltre ROOF_CAP si appiattisce
+    let roof = m.get("tetto");
+    let ridge = m.get("colmo");
+    let rd = |x: i32, z: i32| dep(x, z).min(ROOF_CAP);
+    let mut by_level: BTreeMap<u32, BTreeMap<(i32, i32), (i32, i32)>> = BTreeMap::new();
+    let mut ridges: Vec<(i32, i32, u32)> = Vec::new();
+    for &(x, z) in &cells {
+        let d = rd(x, z);
+        let up = DIRS
+            .iter()
+            .copied()
+            .find(|q| inm(x + q.0, z + q.1) && rd(x + q.0, z + q.1) > d)
+            .or_else(|| {
+                // angolo esterno: sale solo in diagonale, si prende il verso lungo z
+                [(1, 1), (-1, 1), (1, -1), (-1, -1)]
+                    .iter()
+                    .find(|q| inm(x + q.0, z + q.1) && rd(x + q.0, z + q.1) > d)
+                    .map(|q| (0, q.1))
+            });
+        match up {
+            Some(f) => {
+                by_level.entry(d).or_default().insert((x, z), f);
+            }
+            None => ridges.push((x, z, d)),
+        }
+    }
+    for (d, lv) in &by_level {
+        let y = top + *d as i32;
+        for (&c, &f) in lv {
+            let b = BlockState::new(&roof.name)
+                .with("facing", dir_name(f))
+                .with("half", "bottom")
+                .with("shape", stair_shape(lv, c, f))
+                .with("waterlogged", "false");
+            wd.set(c.0, y, c.1, &b)?;
+        }
+    }
+    for (x, z, d) in ridges {
+        wd.set(x, top + d as i32, z, &ridge)?;
     }
     let _ = p;
     Ok(())

@@ -266,23 +266,25 @@ Layer: `lots.lot.u16` (indice in `lots` + 1, 0 = nessuno), `lots.block.u16` (ind
 }
 ```
 
-- **Impronta**: il rettangolo (allineato agli assi) più grande dentro il lotto che rispetta
-  l'arretramento dalla strada (`front`), dai confini (`side`) e la profondità massima, tutti dalla
-  densità. Fronte oltre `max_width`: si accorcia restando centrato. Sotto `min_side` il lotto resta
-  libero (orto, cortile). Le forme irregolari arriveranno dopo.
-- **Piani**: da `floors` secondo la densità, ± mezzo piano; al massimo 2 se un lato è sotto 7.
+- **Impronta**: segue la forma del lotto, meno l'arretramento dalla strada (`front`), dai confini
+  (`side`) e oltre la profondità massima, tutti dalla densità. Fronte oltre `max_width`: taglio
+  perpendicolare alla strada, centrato. Si tengono solo le celle che stanno in un quadrato
+  `min_side` x `min_side` tutto dentro (via punte e strisce sottili), e la parte connessa più grande;
+  se ne resta meno di `min_side`² il lotto resta libero (orto, cortile). La porta è sul lato verso la
+  strada, mai in un angolo.
+- **Piani**: da `floors` secondo la densità, ± mezzo piano; al massimo 2 se il corpo è largo meno di 7.
 - **Uso**: `fattoria` se la densità è bassa e il lotto grande; `bottega` con probabilità
   `shop_by_front[fronte] + shop_by_district[tipo di quartiere]`; una `locanda` ogni `inn_every`
   edifici, sulle strade principali, vicino a porte e piazze, mai due vicine; il resto `casa`.
-- **Letti e postazioni** per piano, dal pavimento interno (`(larghezza-2) x (profondità-2)`):
+- **Letti e postazioni** per piano, dal pavimento interno (celle dell'impronta che non sono muro):
   casa = abitazione su tutti i piani (`bed_area` blocchi per letto); bottega = bottega al piano
   terra (`work_area` per postazione, da 1 a 6) e abitazione sopra; locanda = taverna al piano
   terra e camere per ospiti sopra (`guest_bed_area`); fattoria = abitazione più postazioni nei campi
   (`field_area` blocchi di lotto libero per postazione). Ogni edificio ha almeno un letto.
 
 `buildings.json`: `stats` (per uso, letti, letti per ospiti, postazioni, superficie) e `buildings`
-con `id`, `lot`, `district`, `use`, `footprint` `[x0, z0, x1, z1]` (estremi compresi), `width`,
-`depth`, `facing`, `door` `[x, z]`, `base_y` (quota del pavimento), `floors`, `height`, `beds`,
+con `id`, `lot`, `district`, `use`, `footprint` `[x0, z0, x1, z1]` (rettangolo che la contiene,
+estremi compresi), `width`, `depth`, `area` (blocchi), `rows` (l'impronta vera: righe `[z, x0, x1]`), `facing`, `door` `[x, z]`, `base_y` (quota del pavimento), `floors`, `height`, `beds`,
 `guest_beds`, `workplaces` e `floor_list` (`level`, `use`, `beds`, `guest_beds`, `workplaces`).
 Layer `buildings.building.u16`: indice in `buildings` + 1.
 
@@ -347,9 +349,11 @@ Layer `buildings.building.u16`: indice in `buildings` + 1.
 - **Terrazzamenti**: impronta più una cella portata a `base_y`; sotto riempimento, sul bordo muro di
   contenimento (`contenimento`), sopra si libera.
 - **Guscio**: pavimento, muri (piano terra `muro_terra`, o `muro_terra_bottega` per botteghe e
-  locande; piani alti `muro_piani`; angoli `angolo`), solai ogni `floor_height`, finestre ogni 3
-  blocchi, porta a due blocchi verso la strada, scala a pioli se ci sono più piani, tetto a
-  capanna di scale lungo il lato lungo con le testate chiuse.
+  locande; piani alti `muro_piani`; pilastri `angolo` dove il muro gira e prosegue dritto), solai
+  ogni `floor_height`, finestre ogni 3 blocchi sulle facce dritte, porta a due blocchi verso la
+  strada, scala a pioli contro un muro se ci sono più piani, tetto a padiglione di scale che segue
+  l'impronta (sale di uno a ogni anello verso l'interno, piatto oltre 7; colmo in `colmo`; forme
+  delle scale d'angolo calcolate come nel gioco).
 - Chunk modificati: heightmap vuote e `isLightOn: 0`, così il gioco ricalcola luce e altezze;
   i block entity nelle celle cambiate vengono tolti. Chunk non toccati: copiati identici.
 

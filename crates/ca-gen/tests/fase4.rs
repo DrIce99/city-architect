@@ -51,23 +51,30 @@ fn edifici_atlante_export() {
     let mut taken = BTreeSet::new();
     for e in b {
         let [x0, z0, x1, z1] = e.footprint;
+        let cells = e.cells();
         assert!(
-            x1 >= x0 + 4 && z1 >= z0 + 4,
+            x1 >= x0 + 4 && z1 >= z0 + 4 && cells.len() >= 25,
             "{}: impronta troppo piccola",
             e.id
         );
-        for z in z0..=z1 {
-            for x in x0..=x1 {
-                assert!(taken.insert((x, z)), "{} si sovrappone", e.id);
-                let i = (z - origin[1]) as usize * w + (x - origin[0]) as usize;
-                let li = lot_r.data[i] as usize;
-                assert!(
-                    li > 0 && lo.data.lots[li - 1].id == e.lot,
-                    "{} fuori dal lotto",
-                    e.id
-                );
-            }
+        assert_eq!(cells.len(), e.area as usize);
+        for &(x, z) in &cells {
+            assert!(x >= x0 && x <= x1 && z >= z0 && z <= z1);
+            assert!(taken.insert((x, z)), "{} si sovrappone", e.id);
+            let i = (z - origin[1]) as usize * w + (x - origin[0]) as usize;
+            let li = lot_r.data[i] as usize;
+            assert!(
+                li > 0 && lo.data.lots[li - 1].id == e.lot,
+                "{} fuori dal lotto",
+                e.id
+            );
         }
+        // la porta è sul bordo dell'impronta
+        assert!(
+            cells.contains(&(e.door[0], e.door[1])),
+            "{}: porta fuori",
+            e.id
+        );
         assert!(ca_gen::buildings::USES.contains(&e.r#use.as_str()));
         assert!(e.floors >= 1 && e.floor_list.len() == e.floors as usize);
         assert!(e.beds + e.guest_beds > 0, "{} senza letti", e.id);
@@ -77,6 +84,16 @@ fn edifici_atlante_export() {
     }
     assert!(b.iter().any(|e| e.r#use == "locanda"), "nessuna locanda");
     assert!(b.iter().any(|e| e.r#use == "bottega"), "nessuna bottega");
+    // le impronte seguono i lotti: non tutte rettangolari
+    let irregular = b
+        .iter()
+        .filter(|e| (e.width * e.depth) as usize != e.cells().len())
+        .count();
+    assert!(
+        irregular * 4 >= b.len(),
+        "impronte quasi tutte rettangolari: {irregular} su {}",
+        b.len()
+    );
 
     // atlante: ID unici, uno per lotto ed edificio, e stabili tra due generazioni
     let ao: AtlasOutput = load(&dir, "atlas");
@@ -123,15 +140,16 @@ fn edifici_atlante_export() {
         block(e.door[0], e.base_y + 1, e.door[1]),
         "minecraft:oak_door"
     );
-    assert_eq!(
-        block(e.footprint[0] + 1, e.base_y, e.footprint[1] + 1),
-        "minecraft:spruce_planks"
-    );
-    // il tetto chiude l'edificio
+    let set: BTreeSet<(i32, i32)> = e.cells().into_iter().collect();
+    let &(ix, iz) = set
+        .iter()
+        .find(|&&(x, z)| (-1..=1).all(|a| (-1..=1).all(|c| set.contains(&(x + a, z + c)))))
+        .expect("una cella interna");
+    assert_eq!(block(ix, e.base_y, iz), "minecraft:spruce_planks");
+    // il soffitto chiude l'edificio e sopra c'è il tetto
     let top = e.base_y + e.height as i32;
-    assert_ne!(
-        block(e.footprint[0] + 1, top, e.footprint[1] + 1),
-        "minecraft:air"
-    );
+    assert_eq!(block(ix, top, iz), "minecraft:spruce_planks");
+    let (cx, cz) = *set.iter().next().unwrap();
+    assert!(block(cx, top + 1, cz).starts_with("minecraft:spruce_"));
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
