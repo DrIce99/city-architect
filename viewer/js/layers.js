@@ -28,6 +28,14 @@ const BLUES = [[0, [20, 60, 150]], [0.4, [90, 170, 220]], [1, [240, 245, 250]]];
 const FOREST = [[0, [245, 245, 235]], [1, [20, 90, 40]]];
 const DENSITY = [[0, [250, 240, 200]], [0.5, [240, 150, 60]], [1, [150, 30, 40]]];
 const DISTRICT_COLORS = [[228, 120, 90], [90, 150, 225], [190, 110, 210], [235, 190, 70], [110, 190, 120], [90, 200, 200], [200, 140, 100], [160, 160, 220]];
+export const KIND_NAMES = ["nessuno", "strada", "lotto", "cortile", "verde", "monumento"];
+const KIND_COLORS = [null, [70, 70, 70], [222, 170, 120], [150, 200, 140], [100, 170, 100], [170, 110, 200]];
+export function lotColor(v) {
+  // colore stabile per id
+  let x = Math.imul(v ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
+  x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35) >>> 0;
+  return [150 + (x & 63) * 1.4, 120 + ((x >> 6) & 63) * 1.4, 100 + ((x >> 12) & 63) * 1.4];
+}
 export function districtColor(i) { return DISTRICT_COLORS[i % DISTRICT_COLORS.length]; }
 export const ROAD_STYLE = {
   arteria: { color: "#8c1d18", casing: "#fff4e0", min: 2.5 },
@@ -95,6 +103,18 @@ export function overlays(ctx) {
         color: (v) => (v === 255 ? null : districtColor(v)),
         legend: { type: "cat", items: ds.map((d, i) => [`${d.id} (${d.form})`, districtColor(i)]) },
         describe: (v) => (v === 255 ? "fuori città" : ds[v] ? ds[v].id : "?") },
+    );
+  }
+  if (ctx.lots) {
+    list.push(
+      { id: "lot", label: "Lotti", src: "generated", layer: "lot", edges: true,
+        color: (v) => (v === 0 ? null : lotColor(v)),
+        legend: { type: "cat", items: [["lotto (colore a caso per lotto)", [200, 170, 140]]] },
+        describe: (v) => (v ? "l" + v : "-") },
+      { id: "kind", label: "Uso del suolo", src: "generated", layer: "kind",
+        color: (v) => KIND_COLORS[v] || null,
+        legend: { type: "cat", items: KIND_NAMES.map((n, i) => [n, KIND_COLORS[i]]).slice(1) },
+        describe: (v) => KIND_NAMES[v] || "?" },
     );
   }
   const biomes = ctx.meta.biomes || [];

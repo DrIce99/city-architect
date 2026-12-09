@@ -147,7 +147,7 @@ area, quota e bounding box) e i punti notevoli (`cima`, `terrazzo`) con posizion
     "bridge_cost": { "arteria": 20, "secondaria": 40, "vicolo": null },
     "spacing": { "center": 18, "edge": 45 },
     "alley_min_density": 0.65, "alley_spacing": 0.55,
-    "grade_penalty": 30, "prune": 0.4, "grid_angle": null, "simplify": 0.75
+    "grade_penalty": 30, "prune": 0.15, "grid_angle": null, "simplify": 0.75
   },
   "fixed": [ { "id": "via_regia", "level": "arteria", "points": [[505, 90], [512, 480]] } ]
 }
@@ -158,7 +158,9 @@ area, quota e bounding box) e i punti notevoli (`cima`, `terrazzo`) con posizion
 - **Arterie**: da ogni porta e ogni nucleo al nucleo amministrativo, più un collegamento tra nuclei
   vicini. Si fondono con quelle già tracciate.
 - **Secondarie e vicoli**: punti per quartiere con passo `spacing` (dal centro alla periferia secondo
-  la densità), collegati col grafo di Gabriel; nelle forme `radiale` e `ortogonale` restano solo i
+  la densità). Nella forma `organico` i punti si collegano col grafo dei vicini relativi (maglie a
+  quattro o più lati, niente triangoli) e i vicoli ciechi si chiudono con un collegamento ad angolo
+  largo; nelle forme `radiale` e `ortogonale` si usa il grafo di Gabriel e restano solo i
   collegamenti lungo raggi/anelli o assi. I vicoli nascono dove la densità supera `alley_min_density`.
   `prune` toglie una parte dei collegamenti non indispensabili, più in periferia che al centro.
 - I tracciati vengono raddrizzati dove il terreno lo permette e semplificati con tolleranza `simplify`.
@@ -166,3 +168,34 @@ area, quota e bounding box) e i punti notevoli (`cima`, `terrazzo`) con posizion
 `roads.json`: `stats` per livello (numero, lunghezza, ponti), `nodes` (`porta`, `nucleo`, `incrocio`,
 con `ref` all'id della porta o del nucleo) ed `edges` con `a`, `b`, `level`, `width`, `district`,
 `length`, `max_grade`, `bridge` e `polyline` di punti `[x, z, y]`.
+
+## Fase 3: `steps.lots`
+
+```json
+"lots": {
+  "params": {
+    "frontage": { "center": 7, "edge": 16 },
+    "depth":    { "center": 12, "edge": 24 },
+    "min_area": 24, "min_frontage": 3, "min_density": 0.05,
+    "min_block_area": 40, "jitter": 0.2
+  }
+}
+```
+
+- **Isolati**: le strade vengono disegnate sulla griglia con la loro larghezza; un isolato è una zona
+  connessa (4-vicini) di celle della città fuori da strade, acqua, scogliere e monumenti, con densità
+  almeno `min_density`. Isolati sotto `min_block_area` diventano `verde`.
+- **Lotti**: lungo il fronte strada di ogni isolato si piantano semi distanti `frontage` (dal centro
+  alla periferia secondo la densità, ± `jitter`); ogni seme cresce verso l'interno fino a `depth`.
+  Quello che resta dentro l'isolato è cortile. Lotti sotto `min_area` o con fronte sotto
+  `min_frontage` si fondono col vicino.
+- Nessun seed proprio: il risultato dipende solo da terreno, urban, roads e parametri.
+
+`lots.json`: `stats` (isolati, lotti, aree di lotti, cortili, verde, strade), `blocks` (`id`, `kind`
+`isolato`/`verde`, `district`, `area`, `lots`, `courtyard`, `density`, `polygon`) e `lots` con `id`,
+`block`, `district`, `area`, `frontage` (blocchi su strada), `road_level` (strada più importante su
+cui si affaccia), `facing` (direzione unitaria verso la strada), `centroid`, `y_min`/`y_max`/`y_mean`,
+`slope_mean`, `density` e `polygon` (contorno a blocchi, vertici agli angoli delle celle `[x, z]`).
+
+Layer: `lots.lot.u16` (indice in `lots` + 1, 0 = nessuno), `lots.block.u16` (indice in `blocks` + 1),
+`lots.kind.u8` (0 nessuno, 1 strada, 2 lotto, 3 cortile, 4 verde, 5 monumento).

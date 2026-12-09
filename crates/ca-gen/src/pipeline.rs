@@ -4,6 +4,7 @@
 //! Lo stato si calcola a catena: se cambia il terreno cambia l'hash atteso di tutti i passi dopo.
 
 use crate::ctx::TerrainCtx;
+use crate::lots::{self, Block, Lot, LotsConfig, LotsInput, LotsStats};
 use crate::roads::{self, LevelStats, RoadEdge, RoadNode, RoadsConfig, UrbanInput};
 use crate::terrain::{analyze, TerrainParams, TerrainSummary};
 use crate::urban::{self, District, Gate, Nucleus, PoiIn, UrbanConfig};
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 pub const STEPS: [&str; 4] = ["terrain", "urban", "roads", "lots"];
 
 pub fn is_implemented(step: &str) -> bool {
-    matches!(step, "terrain" | "urban" | "roads")
+    matches!(step, "terrain" | "urban" | "roads" | "lots")
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -66,6 +67,9 @@ pub fn urban_config(proj: &CityProject) -> Result<UrbanConfig> {
 pub fn roads_config(proj: &CityProject) -> Result<RoadsConfig> {
     step_config(proj, "roads")
 }
+pub fn lots_config(proj: &CityProject) -> Result<LotsConfig> {
+    step_config(proj, "lots")
+}
 
 fn make_hash(config: serde_json::Value, upstream: &BTreeMap<String, String>) -> String {
     hash_json(&json!({ "generator": GENERATOR_VERSION, "config": config, "upstream": upstream }))
@@ -94,7 +98,13 @@ fn expected(
     up.insert("urban".to_string(), uh);
     let rcfg = json!({ "roads": roads_config(proj)?, "seed": proj.seed });
     let rh = make_hash(rcfg, &up);
-    out.insert("roads", (rh, up));
+    out.insert("roads", (rh.clone(), up.clone()));
+
+    let mut up = up;
+    up.insert("roads".to_string(), rh);
+    let lcfg = json!({ "lots": lots_config(proj)?, "seed": proj.seed });
+    let lh = make_hash(lcfg, &up);
+    out.insert("lots", (lh, up));
     Ok(out)
 }
 
@@ -339,6 +349,87 @@ pub fn run_roads(dir: &Path) -> Result<RoadsOutput> {
 }
 
 // ---------------------------------------------------------------------------
+// lots
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LotsOutputData {
+    pub config: LotsConfig,
+    pub stats: LotsStats,
+    pub layers: BTreeMap<String, LayerInfo>,
+    pub blocks: Vec<Block>,
+    pub lots: Vec<Lot>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LotsOutput {
+    #[serde(flatten)]
+    pub header: StepHeader,
+    pub data: LotsOutputData,
+}
+
+pub fn run_lots(dir: &Path) -> Result<LotsOutput> {
+    let proj = CityProject::load(dir)?;
+    let (ctx, _) = TerrainCtx::load(dir, &proj)?;
+    let exp = expected(&proj, &ctx.bundle)?;
+    for s in ["terrain", "urban", "roads"] {
+        require_fresh(dir, s, &exp)?;
+    }
+    let (u, density, district) = load_urban(dir, ctx.w, ctx.h)?;
+    let r: RoadsOutput =
+        serde_json::from_str(&std::fs::read_to_string(output_path(dir, "roads"))?)?;
+    let cfg = lots_config(&proj)?;
+    let li = LotsInput {
+        districts: &u.data.districts,
+        pois: &u.data.pois,
+        density: &density,
+        district: &district,
+        edges: &r.data.edges,
+    };
+    let res = lots::generate(&ctx, &li, &cfg);
+    let gen = dir.join(GENERATED_DIR);
+    let mut layers = BTreeMap::new();
+    res.lot.save(&gen.join("lots.lot.u16"))?;
+    layers.insert(
+        "lot".into(),
+        LayerInfo {
+            file: "lots.lot.u16".into(),
+            dtype: "u16".into(),
+            unit: "indice in lots + 1, 0 = nessuno".into(),
+        },
+    );
+    res.block.save(&gen.join("lots.block.u16"))?;
+    layers.insert(
+        "block".into(),
+        LayerInfo {
+            file: "lots.block.u16".into(),
+            dtype: "u16".into(),
+            unit: "indice in blocks + 1, 0 = nessuno".into(),
+        },
+    );
+    res.kind.save(&gen.join("lots.kind.u8"))?;
+    layers.insert(
+        "kind".into(),
+        LayerInfo {
+            file: "lots.kind.u8".into(),
+            dtype: "u8".into(),
+            unit: "0 nessuno, 1 strada, 2 lotto, 3 cortile, 4 verde, 5 monumento".into(),
+        },
+    );
+    let out = LotsOutput {
+        header: header("lots", proj.seed, &exp),
+        data: LotsOutputData {
+            config: cfg,
+            stats: res.stats,
+            layers,
+            blocks: res.blocks,
+            lots: res.lots,
+        },
+    };
+    write_json(&output_path(dir, "lots"), &out)?;
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
 
 /// Esegue un passo. `"all"` esegue in ordine i passi implementati non aggiornati
 /// (ricalcolando lo stato dopo ognuno, così la catena si aggiorna).
@@ -364,6 +455,9 @@ pub fn run(dir: &Path, step: &str) -> Result<Vec<String>> {
         }
         "roads" => {
             run_roads(dir)?;
+        }
+        "lots" => {
+            run_lots(dir)?;
         }
         s if STEPS.contains(&s) => return err(format!("il passo '{s}' non è ancora implementato")),
         s => {
@@ -402,7 +496,7 @@ pub fn default_project(
     );
     steps.insert(
         "lots".into(),
-        json!({ "params": { "area_center": [40, 90], "area_edge": [120, 300], "min_frontage": 5 } }),
+        serde_json::to_value(LotsConfig::default()).unwrap(),
     );
     CityProject {
         format: ca_core::project::PROJECT_FORMAT.into(),

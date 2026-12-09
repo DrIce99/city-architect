@@ -96,7 +96,7 @@ impl Default for RoadsParams {
             alley_min_density: 0.65,
             alley_spacing: 0.55,
             grade_penalty: 30.0,
-            prune: 0.4,
+            prune: 0.15,
             grid_angle: None,
             simplify: 0.75,
         }
@@ -612,6 +612,11 @@ struct Pt {
     district: Option<usize>,
 }
 
+fn is_structured(shapes: &[(String, f64, f64, f64)], a: &Pt) -> bool {
+    a.district
+        .is_some_and(|d| shapes[d].0 == "radiale" || shapes[d].0 == "ortogonale")
+}
+
 /// Nelle forme regolari si tengono solo i collegamenti allineati al disegno:
 /// assi della griglia (ortogonale) o raggi e anelli (radiale), con 20 gradi di tolleranza.
 fn fits_form(shapes: &[(String, f64, f64, f64)], a: &Pt, b: &Pt) -> bool {
@@ -1034,6 +1039,7 @@ pub fn generate(t: &TerrainCtx, u: &UrbanInput, cfg: &RoadsConfig, seed: u64) ->
 
     // --- Grafo di Gabriel tra punti vicini ---
     let mut cand_edges: Vec<(f64, usize, usize)> = Vec::new();
+    let mut spare_edges: Vec<(f64, usize, usize)> = Vec::new();
     for (a, pa) in pts.iter().enumerate() {
         let r = 2.2 * pa.spacing.max(8.0);
         let rb = (r / B).ceil() as i64;
@@ -1050,28 +1056,49 @@ pub fn generate(t: &TerrainCtx, u: &UrbanInput, cfg: &RoadsConfig, seed: u64) ->
                     if d2 > lim * lim || d2 < 1.0 || (pa.fixed && pb.fixed) {
                         continue;
                     }
-                    // condizione di Gabriel: nessun altro punto nel cerchio di diametro ab
+                    // Forme regolari: grafo di Gabriel (nessun punto nel cerchio di diametro ab).
+                    // Organico: grafo dei vicini relativi (nessun punto più vicino ad a e a b di
+                    // quanto lo siano tra loro), che non contiene triangoli: maglie a 4-6 lati.
+                    let organic = !is_structured(&shapes, pa) && !is_structured(&shapes, pb);
                     let (mx, mz) = ((pa.x + pb.x) / 2.0, (pa.z + pb.z) / 2.0);
-                    let rr = d2 / 4.0;
+                    let rr = if organic { d2 } else { d2 / 4.0 };
                     let rq = (rr.sqrt() / B).ceil() as i64;
                     let (qx, qz) = ((mx / B) as i64, (mz / B) as i64);
-                    let mut ok = true;
-                    'outer: for zz in (qz - rq).max(0)..=(qz + rq).min(bh as i64 - 1) {
+                    // per l'organico si controllano entrambe le condizioni: il grafo dei vicini
+                    // relativi dà la maglia, gli archi solo-Gabriel servono a chiudere i vicoli ciechi
+                    let (mut ok, mut gab_ok) = (true, true);
+                    for zz in (qz - rq).max(0)..=(qz + rq).min(bh as i64 - 1) {
                         for xx in (qx - rq).max(0)..=(qx + rq).min(bw as i64 - 1) {
                             for &c in &buckets[zz as usize * bw + xx as usize] {
                                 if c == a || c == b {
                                     continue;
                                 }
                                 let pc = &pts[c];
-                                if (pc.x - mx).powi(2) + (pc.z - mz).powi(2) <= rr * (1.0 + 1e-6) {
-                                    ok = false;
-                                    break 'outer;
+                                let in_circle = (pc.x - mx).powi(2) + (pc.z - mz).powi(2)
+                                    <= d2 / 4.0 * (1.0 + 1e-6);
+                                if in_circle {
+                                    gab_ok = false;
                                 }
+                                let blocks = if organic {
+                                    let da = (pc.x - pa.x).powi(2) + (pc.z - pa.z).powi(2);
+                                    let db = (pc.x - pb.x).powi(2) + (pc.z - pb.z).powi(2);
+                                    da.max(db) < d2 * (1.0 - 1e-9)
+                                } else {
+                                    in_circle
+                                };
+                                if blocks {
+                                    ok = false;
+                                }
+                            }
+                            if !ok && !gab_ok {
+                                break;
                             }
                         }
                     }
                     if ok && fits_form(&shapes, pa, pb) {
                         cand_edges.push((d2.sqrt(), a, b));
+                    } else if organic && gab_ok {
+                        spare_edges.push((d2.sqrt(), a, b));
                     }
                 }
             }
@@ -1118,6 +1145,60 @@ pub fn generate(t: &TerrainCtx, u: &UrbanInput, cfg: &RoadsConfig, seed: u64) ->
         }
         let level = if pts[a].alley || pts[b].alley { 2 } else { 1 };
         chosen.push((level, a, b));
+    }
+    // Vicoli ciechi: un punto con un solo collegamento ne riceve un secondo (il più corto
+    // tra quelli di Gabriel scartati) che formi almeno 70 gradi col primo. Chiude le maglie.
+    spare_edges.sort_by(|x, y| {
+        x.0.partial_cmp(&y.0)
+            .unwrap()
+            .then(x.1.cmp(&y.1))
+            .then(x.2.cmp(&y.2))
+    });
+    let mut adj: Vec<Vec<usize>> = vec![vec![]; pts.len()];
+    for &(_, a, b) in &chosen {
+        adj[a].push(b);
+        adj[b].push(a);
+    }
+    let mut spare_of: Vec<Vec<usize>> = vec![vec![]; pts.len()];
+    for (k, &(_, a, b)) in spare_edges.iter().enumerate() {
+        spare_of[a].push(k);
+        spare_of[b].push(k);
+    }
+    for k in 0..pts.len() {
+        if pts[k].fixed || adj[k].len() != 1 {
+            continue;
+        }
+        let nb = adj[k][0];
+        let (ux, uz) = (pts[nb].x - pts[k].x, pts[nb].z - pts[k].z);
+        for &e in &spare_of[k] {
+            let (_, a, b) = spare_edges[e];
+            let o = if a == k { b } else { a };
+            if adj[k].contains(&o) {
+                continue;
+            }
+            let (vx, vz) = (pts[o].x - pts[k].x, pts[o].z - pts[k].z);
+            let cos = (ux * vx + uz * vz)
+                / ((ux * ux + uz * uz).sqrt() * (vx * vx + vz * vz).sqrt()).max(1e-9);
+            if cos <= 70f64.to_radians().cos() {
+                let level = if pts[k].alley || pts[o].alley { 2 } else { 1 };
+                chosen.push((level, k, o));
+                adj[k].push(o);
+                adj[o].push(k);
+                break;
+            }
+        }
+    }
+    if std::env::var("CA_DEBUG").is_ok() {
+        let d1 = (0..pts.len())
+            .filter(|&k| !pts[k].fixed && adj[k].len() == 1)
+            .count();
+        eprintln!(
+            "punti {} archi {} riserva {} ancora ciechi {}",
+            pts.len(),
+            chosen.len(),
+            spare_edges.len(),
+            d1
+        );
     }
     chosen.sort_by_key(|&(l, _, _)| l);
 

@@ -33,14 +33,14 @@ async function loadAll() {
   }
   S.terrain = t;
   S.gen = {};
-  for (const step of ["terrain", "urban"]) {
+  for (const step of ["terrain", "urban", "lots"]) {
     const o = S.outs[step];
     if (!o || !o.data.layers) continue;
     for (const [name, l] of Object.entries(o.data.layers)) {
       S.gen[name] = await getRaster("generated", l.file, l.dtype);
     }
   }
-  S.overlays = overlays({ meta: m, out: S.outs.terrain, urban: S.outs.urban });
+  S.overlays = overlays({ meta: m, out: S.outs.terrain, urban: S.outs.urban, lots: S.outs.lots });
   renderSide();
   compose();
 }
@@ -69,7 +69,7 @@ function renderSide() {
   }
 
   const sel = $("overlay");
-  const prev = sel.value || (S.outs.urban ? "district" : S.outs.terrain ? "buildable" : "none");
+  const prev = sel.value || (S.outs.lots ? "lot" : S.outs.urban ? "district" : S.outs.terrain ? "buildable" : "none");
   sel.innerHTML = S.overlays.map((o) => `<option value="${o.id}">${o.label}</option>`).join("");
   sel.value = S.overlays.some((o) => o.id === prev) ? prev : "none";
 
@@ -171,9 +171,15 @@ $("paramStep").addEventListener("change", renderParams);
 
 function renderSummary() {
   const el = $("summary");
-  const T = S.outs.terrain, U = S.outs.urban, R = S.outs.roads;
+  const T = S.outs.terrain, U = S.outs.urban, R = S.outs.roads, L = S.outs.lots;
   if (!T) { el.textContent = "Analisi non ancora generata: premi Rigenera su terrain."; return; }
   let html = "";
+  if (L) {
+    const st = L.data.stats;
+    html += `<b>Lotti</b>: ${st.lots} lotti in ${st.blocks} isolati<table>`;
+    html += `<tr><td>area dei lotti</td><td class="n">${st.lot_area}</td></tr><tr><td>cortili</td><td class="n">${st.courtyard_area}</td></tr>`;
+    html += `<tr><td>verde</td><td class="n">${st.green_area}</td></tr><tr><td>strade</td><td class="n">${st.road_area}</td></tr></table><br>`;
+  }
   if (U) {
     html += `<b>Città</b>: raggio ${U.data.radius}, ${U.data.footprint_area} blocchi<table>`;
     for (const d of U.data.districts) html += `<tr><td>${d.id}</td><td>${d.form}</td><td class="n">${d.area}</td><td class="n">dens. ${d.mean_density}</td></tr>`;
@@ -248,9 +254,14 @@ function compose() {
         const c = ov.color(data[i]);
         if (!c) continue;
         const o = i * 4;
-        img[o] = img[o] * (1 - a) + c[0] * a;
-        img[o + 1] = img[o + 1] * (1 - a) + c[1] * a;
-        img[o + 2] = img[o + 2] * (1 - a) + c[2] * a;
+        let k = 1;
+        if (ov.edges) {
+          const x = i % w;
+          if ((x < w - 1 && data[i + 1] !== data[i]) || (i + w < w * h && data[i + w] !== data[i])) k = 0.55;
+        }
+        img[o] = (img[o] * (1 - a) + c[0] * a) * k;
+        img[o + 1] = (img[o + 1] * (1 - a) + c[1] * a) * k;
+        img[o + 2] = (img[o + 2] * (1 - a) + c[2] * a) * k;
       }
     }
   }
@@ -401,6 +412,14 @@ canvas.addEventListener("mousemove", (e) => {
       const ds = S.outs.urban.data.districts[d];
       lines.push(`quartiere ${ds ? ds.id : d}  densità ${(G.density[i] / 255).toFixed(2)}`);
     } else lines.push("fuori città");
+  }
+  if (G.lot && S.outs.lots) {
+    const id = G.lot[i];
+    const l = id ? S.outs.lots.data.lots[id - 1] : null;
+    if (l) {
+      lines.push(`lotto ${l.id} (isolato ${l.block}): ${l.area} blocchi, fronte ${l.frontage}`);
+      lines.push(`  su ${l.road_level}, quota ${l.y_min}-${l.y_max}, pendenza ${l.slope_mean}%`);
+    }
   }
   $("hover").textContent = lines.join("\n");
 });

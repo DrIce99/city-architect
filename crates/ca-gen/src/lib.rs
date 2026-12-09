@@ -5,6 +5,7 @@
 
 pub mod ctx;
 pub mod grid;
+pub mod lots;
 pub mod noise;
 pub mod pipeline;
 pub mod roads;

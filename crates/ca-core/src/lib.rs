@@ -13,7 +13,7 @@ pub use rng::Rng;
 
 /// Versione del generatore scritta in ogni output. Va aumentata quando un
 /// cambio di codice altera i risultati (i test golden lo segnalano).
-pub const GENERATOR_VERSION: &str = "0.2.0";
+pub const GENERATOR_VERSION: &str = "0.3.0";
 
 pub type Result<T> = std::result::Result<T, Error>;
 

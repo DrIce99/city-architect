@@ -108,4 +108,4 @@ fn golden_urbano() {
     assert_eq!(h, GOLDEN_URBAN, "urban o roads sono cambiati");
 }
 
-const GOLDEN_URBAN: &str = "fnv:9041882329c991a5";
+const GOLDEN_URBAN: &str = "fnv:dc4fc871622835b9";
