@@ -1,0 +1,17 @@
+[package]
+name = "ca-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "cityarch"
+path = "src/main.rs"
+
+[dependencies]
+ca-core.workspace = true
+ca-gen.workspace = true
+ca-mca.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tiny_http.workspace = true

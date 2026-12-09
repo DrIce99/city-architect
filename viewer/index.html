@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>City Architect</title>
+<link rel="stylesheet" href="/css/viewer.css">
+</head>
+<body>
+<aside id="side">
+  <header>
+    <h1 id="title">City Architect</h1>
+    <div id="subtitle" class="muted"></div>
+  </header>
+
+  <section>
+    <h2>Passi</h2>
+    <ul id="steps"></ul>
+  </section>
+
+  <section>
+    <h2>Vista</h2>
+    <label class="row">Layer
+      <select id="overlay"></select>
+    </label>
+    <label class="row">Opacità <input id="opacity" type="range" min="0" max="100" value="70"></label>
+    <label class="check"><input id="contours" type="checkbox" checked> Curve di livello ogni <input id="contourStep" type="number" min="1" max="32" value="4" class="tiny"> blocchi</label>
+    <label class="check"><input id="trees" type="checkbox" checked> Alberi</label>
+    <label class="check"><input id="features" type="checkbox" checked> Punti notevoli</label>
+    <div id="legend"></div>
+  </section>
+
+  <section>
+    <h2>Parametri dell'analisi</h2>
+    <form id="params"></form>
+    <div class="buttons">
+      <button id="saveRun" type="button">Salva e rigenera</button>
+      <button id="reset" type="button" class="secondary">Annulla modifiche</button>
+    </div>
+    <div id="msg" class="muted"></div>
+  </section>
+
+  <section>
+    <h2>Riepilogo</h2>
+    <div id="summary" class="muted"></div>
+  </section>
+</aside>
+
+<main id="mapWrap">
+  <canvas id="map"></canvas>
+  <div id="hover"></div>
+  <div id="hint">Trascina per spostare, rotella per lo zoom, doppio clic per adattare.</div>
+</main>
+
+<script type="module" src="/js/main.js"></script>
+</body>
+</html>
