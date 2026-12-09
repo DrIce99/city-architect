@@ -181,4 +181,4 @@ fn golden_lotti() {
     assert_eq!(h, GOLDEN_LOTS, "lots è cambiato");
 }
 
-const GOLDEN_LOTS: &str = "fnv:71205123f30fe432";
+const GOLDEN_LOTS: &str = "fnv:3c409c22f2bd571b";

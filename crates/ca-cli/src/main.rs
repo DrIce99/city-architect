@@ -14,13 +14,16 @@ cityarch - generatore di città per Minecraft
 USO:
   cityarch synth <cartella> [--seed N] [--size N]
         Crea un terreno sintetico (colline, fiume, mare, boschi).
+  cityarch synth-world <cartella terreno> -o <mondo>
+        Scrive i file region (.mca) di un terreno: un mondo di prova per l'export.
   cityarch extract <mondo|cartella region> --bbox x1,z1,x2,z2 -o <cartella> [--sea-level N] [--rules file.json]
         Legge i file .mca e scrive il pacchetto del terreno. --rules aggiunge nomi di blocchi
         da trattare come aria, acqua, tronchi, foglie o piante (utile per le mod).
   cityarch new <progetto> --terrain <cartella terreno> [--name NOME] [--seed N]
         Crea un progetto con city.json di partenza.
   cityarch run <passo|all> [-p <progetto>]
-        Rigenera un passo (terrain) o tutti quelli non aggiornati.
+        Rigenera un passo (terrain, urban, roads, walls, lots, buildings, atlas, export)
+        o tutti quelli non aggiornati. Con 'all', export si salta se il mondo non è indicato.
   cityarch status [-p <progetto>]
         Mostra lo stato dei passi.
   cityarch serve [-p <progetto>] [--port N] [--viewer <cartella>]
@@ -79,6 +82,7 @@ fn main() -> ExitCode {
     let args = Args::parse(raw);
     let res = match cmd.as_str() {
         "synth" => cmd_synth(&args),
+        "synth-world" => cmd_synth_world(&args),
         "extract" => cmd_extract(&args),
         "new" => cmd_new(&args),
         "run" => cmd_run(&args),
@@ -117,6 +121,22 @@ fn cmd_synth(a: &Args) -> Result<(), String> {
     b.save(Path::new(dir)).map_err(s)?;
     println!(
         "terreno sintetico {size}x{size} (seed {seed}) scritto in {dir} in {:.2?}",
+        t.elapsed()
+    );
+    Ok(())
+}
+
+fn cmd_synth_world(a: &Args) -> Result<(), String> {
+    let src = a.pos.first().ok_or("manca la cartella del terreno")?;
+    let out = a.opt(&["-o", "--out"]).ok_or("manca -o <mondo>")?;
+    let t = std::time::Instant::now();
+    let b = TerrainBundle::load(Path::new(src)).map_err(s)?;
+    let region = Path::new(out).join("region");
+    let files = ca_gen::export::synth_world(&b, &region).map_err(s)?;
+    println!(
+        "{} file region scritti in {} in {:.2?}",
+        files.len(),
+        region.display(),
         t.elapsed()
     );
     Ok(())
@@ -207,7 +227,7 @@ fn print_status(dir: &Path) -> Result<(), String> {
     let proj = CityProject::load(dir).map_err(s)?;
     println!("progetto: {} (seed {})", proj.name, proj.seed);
     for st in pipeline::status(dir).map_err(s)? {
-        println!("  {:<8} {:<17} {}", st.step, st.state, st.detail);
+        println!("  {:<10} {:<17} {}", st.step, st.state, st.detail);
     }
     Ok(())
 }

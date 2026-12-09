@@ -82,4 +82,28 @@ impl Region {
         }
         Ok(Some(out))
     }
+
+    /// Dati grezzi del chunk così come sono nel file: (compressione, byte, timestamp).
+    /// I chunk salvati a parte (.mcc) vengono riletti e restituiti decompressi (tipo 3).
+    pub fn raw_chunk(&self, lx: usize, lz: usize) -> Result<Option<(u8, Vec<u8>, u32)>> {
+        let b = &self.bytes;
+        let i = 4 * (lx + lz * 32);
+        if b.len() < 8192 {
+            return Ok(None);
+        }
+        let off = ((b[i] as usize) << 16 | (b[i + 1] as usize) << 8 | b[i + 2] as usize) * 4096;
+        if off == 0 || off + 5 > b.len() {
+            return Ok(None);
+        }
+        let ts = u32::from_be_bytes([b[4096 + i], b[4097 + i], b[4098 + i], b[4099 + i]]);
+        let len = u32::from_be_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]) as usize;
+        let comp = b[off + 4];
+        if comp & 0x80 != 0 || comp == 4 {
+            return Ok(self.chunk_nbt(lx, lz)?.map(|d| (3, d, ts)));
+        }
+        if len < 1 || off + 4 + len > b.len() {
+            return err(format!("chunk ({lx},{lz}): lunghezza non valida"));
+        }
+        Ok(Some((comp, b[off + 5..off + 4 + len].to_vec(), ts)))
+    }
 }

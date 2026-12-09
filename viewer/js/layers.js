@@ -105,6 +105,24 @@ export function overlays(ctx) {
         describe: (v) => (v === 255 ? "fuori città" : ds[v] ? ds[v].id : "?") },
     );
   }
+  if (ctx.buildings) {
+    const bs = ctx.buildings.data.buildings;
+    const USE_COLORS = { casa: [214, 160, 110], bottega: [200, 70, 60], locanda: [150, 60, 170], fattoria: [120, 160, 60] };
+    list.push(
+      { id: "building", label: "Edifici (uso)", src: "generated", layer: "building", edges: true,
+        color: (v) => (v === 0 ? null : USE_COLORS[bs[v - 1] ? bs[v - 1].use : "casa"]),
+        legend: { type: "cat", items: Object.entries(USE_COLORS) },
+        describe: (v) => (v && bs[v - 1] ? `${bs[v - 1].id} ${bs[v - 1].use}` : "-") },
+      { id: "floors", label: "Edifici (piani)", src: "generated", layer: "building", edges: true,
+        color: (v) => {
+          if (v === 0 || !bs[v - 1]) return null;
+          const f = Math.min(bs[v - 1].floors, 5) / 5;
+          return [255 - 150 * f, 230 - 170 * f, 160 - 120 * f];
+        },
+        legend: { type: "cat", items: [1, 2, 3, 4, 5].map((n) => [`${n} piani`, [255 - 30 * n, 230 - 34 * n, 160 - 24 * n]]) },
+        describe: (v) => (v && bs[v - 1] ? `${bs[v - 1].floors} piani` : "-") },
+    );
+  }
   if (ctx.lots) {
     list.push(
       { id: "lot", label: "Lotti", src: "generated", layer: "lot", edges: true,

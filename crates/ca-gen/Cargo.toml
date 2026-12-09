@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 ca-core.workspace = true
+ca-mca.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 libm.workspace = true

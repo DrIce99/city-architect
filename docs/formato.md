@@ -249,3 +249,110 @@ con `ref` all'id della porta o del nucleo) ed `edges` con `a`, `b`, `level`, `wi
 
 Layer: `lots.lot.u16` (indice in `lots` + 1, 0 = nessuno), `lots.block.u16` (indice in `blocks` + 1),
 `lots.kind.u8` (0 nessuno, 1 strada, 2 lotto, 3 cortile, 4 verde, 5 monumento, 6 piazza, 7 mura).
+
+## Fase 4: `steps.buildings`
+
+```json
+"buildings": {
+  "params": {
+    "front": { "center": 0, "edge": 3 }, "side": { "center": 0, "edge": 2 },
+    "max_depth": { "center": 12, "edge": 10 }, "max_width": 20, "min_side": 5,
+    "floors": { "center": 3.6, "edge": 1.2 }, "max_floors": 5, "floor_height": 4,
+    "shop_by_front": { "piazza": 0.85, "arteria": 0.45, "secondaria": 0.2, "vicolo": 0.05, "ronda": 0.05 },
+    "shop_by_district": { "commerciale": 0.3, "artigiano": 0.2, "porto": 0.1 },
+    "inn_every": 60, "farm_max_density": 0.2, "farm_min_lot_area": 300,
+    "bed_area": 14, "guest_bed_area": 8, "work_area": 12, "tavern_area": 30, "field_area": 150
+  }
+}
+```
+
+- **Impronta**: il rettangolo (allineato agli assi) più grande dentro il lotto che rispetta
+  l'arretramento dalla strada (`front`), dai confini (`side`) e la profondità massima, tutti dalla
+  densità. Fronte oltre `max_width`: si accorcia restando centrato. Sotto `min_side` il lotto resta
+  libero (orto, cortile). Le forme irregolari arriveranno dopo.
+- **Piani**: da `floors` secondo la densità, ± mezzo piano; al massimo 2 se un lato è sotto 7.
+- **Uso**: `fattoria` se la densità è bassa e il lotto grande; `bottega` con probabilità
+  `shop_by_front[fronte] + shop_by_district[tipo di quartiere]`; una `locanda` ogni `inn_every`
+  edifici, sulle strade principali, vicino a porte e piazze, mai due vicine; il resto `casa`.
+- **Letti e postazioni** per piano, dal pavimento interno (`(larghezza-2) x (profondità-2)`):
+  casa = abitazione su tutti i piani (`bed_area` blocchi per letto); bottega = bottega al piano
+  terra (`work_area` per postazione, da 1 a 6) e abitazione sopra; locanda = taverna al piano
+  terra e camere per ospiti sopra (`guest_bed_area`); fattoria = abitazione più postazioni nei campi
+  (`field_area` blocchi di lotto libero per postazione). Ogni edificio ha almeno un letto.
+
+`buildings.json`: `stats` (per uso, letti, letti per ospiti, postazioni, superficie) e `buildings`
+con `id`, `lot`, `district`, `use`, `footprint` `[x0, z0, x1, z1]` (estremi compresi), `width`,
+`depth`, `facing`, `door` `[x, z]`, `base_y` (quota del pavimento), `floors`, `height`, `beds`,
+`guest_beds`, `workplaces` e `floor_list` (`level`, `use`, `beds`, `guest_beds`, `workplaces`).
+Layer `buildings.building.u16`: indice in `buildings` + 1.
+
+## Fase 4: `steps.atlas` e `generated/atlante.json`
+
+```json
+"atlas": { "params": { "id": "", "kind": "città", "region": null, "faction": null,
+                       "culture": null, "status": "pianificato", "include_blocks": false } }
+```
+
+`atlante.json` (formato `atlante/1`) è il file da caricare nel database del World Director:
+
+```json
+{
+  "format": "atlante/1", "generator": "city-architect 0.5.0",
+  "settlement": { "id": "capitale", "name": "Capitale", "kind": "città", "region": null,
+                  "faction": null, "culture": null, "seed": "...", "center": [x, y, z],
+                  "bbox": [x0, z0, x1, z1],
+                  "capacity": { "beds": 0, "guest_beds": 0, "workplaces": 0 },
+                  "counts": { "edificio": 0, "lotto": 0 } },
+  "entries": [
+    { "id": "capitale/edificio/512_430", "type": "edificio", "name": null,
+      "parent": "capitale/lotto/512_430", "pos": [x, y, z], "bbox": [x0, z0, x1, z1],
+      "orientation": "sud", "status": "pianificato", "version": "0.5.0",
+      "hash": "fnv:...", "data": { "use": "bottega", "beds": 2, "workplaces": 3 } }
+  ]
+}
+```
+
+- **ID**: `<insediamento>/<tipo>/<chiave>`. Chiave = nome per `quartiere`, `nucleo`, `porta`,
+  `piazza`, `monumento`; coordinate per il resto: `strada` dagli estremi (`x1_z1-x2_z2`),
+  `lotto` ed `edificio` dalla cella del fronte da cui nasce il lotto, `torre` e `porta_mura` dalla
+  posizione, `mura` è unica. Non dipendono dall'ordine di generazione: se cambia un quartiere,
+  le voci degli altri restano le stesse.
+- **Padre**: quartiere → insediamento; strada, lotto → quartiere; edificio → lotto; torre e
+  porta delle mura → mura.
+- `version` è la versione del generatore, `hash` l'impronta del contenuto: il database aggiorna
+  solo le voci con hash diverso. `atlas.json` riporta le differenze rispetto all'atlante
+  precedente (`changes`: nuove, tolte, cambiate).
+- `pos`: per gli edifici la porta (al piano terra), per lotti e quartieri il centro o il nucleo.
+
+## Fase 4: `steps.export`
+
+```json
+"export": {
+  "params": {
+    "world": "", "output": "export/region", "clear_height": 40,
+    "wall_height": 8, "tower_extra": 4, "tower_size": 5, "gate_clearance": 5,
+    "roads": true, "walls": true, "terraces": true, "buildings": true,
+    "materials": { "arteria": "minecraft:stone_bricks", "secondaria": "minecraft:cobblestone", "...": "..." }
+  }
+}
+```
+
+- **Strade**: quota del suolo levigato arrotondata; sotto si riempie di terra, sopra si libera per
+  `clear_height` blocchi (alberi compresi). Sull'acqua: ponte di assi un blocco sopra il pelo.
+  Pavimentazione per livello (`arteria`, `secondaria`, `vicolo` misto a `vicolo_alt`, `piazza`,
+  `ronda`).
+- **Mura**: da due blocchi sotto il suolo fino a `wall_height` sopra la strada, con merli
+  alterni; alle porte un arco alto `gate_clearance`; torri `tower_size` x `tower_size`, più alte
+  di `tower_extra`.
+- **Terrazzamenti**: impronta più una cella portata a `base_y`; sotto riempimento, sul bordo muro di
+  contenimento (`contenimento`), sopra si libera.
+- **Guscio**: pavimento, muri (piano terra `muro_terra`, o `muro_terra_bottega` per botteghe e
+  locande; piani alti `muro_piani`; angoli `angolo`), solai ogni `floor_height`, finestre ogni 3
+  blocchi, porta a due blocchi verso la strada, scala a pioli se ci sono più piani, tetto a
+  capanna di scale lungo il lato lungo con le testate chiuse.
+- Chunk modificati: heightmap vuote e `isLightOn: 0`, così il gioco ricalcola luce e altezze;
+  i block entity nelle celle cambiate vengono tolti. Chunk non toccati: copiati identici.
+
+`export.json`: `world`, `output`, `stats` (celle di strada e di ponte, mura, torri, edifici,
+blocchi scritti, `regions` scritte, `missing_chunks`).
+

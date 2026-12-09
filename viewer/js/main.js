@@ -33,7 +33,7 @@ async function loadAll() {
   }
   S.terrain = t;
   S.gen = {};
-  for (const step of ["terrain", "urban", "walls", "lots"]) {
+  for (const step of ["terrain", "urban", "walls", "lots", "buildings"]) {
     const o = S.outs[step];
     if (!o || !o.data.layers) continue;
     for (const [name, l] of Object.entries(o.data.layers)) {
@@ -41,7 +41,7 @@ async function loadAll() {
     }
   }
   S.wallImage = S.gen.wall ? wallImage(m.width, m.depth, S.gen.wall) : null;
-  S.overlays = overlays({ meta: m, out: S.outs.terrain, urban: S.outs.urban, lots: S.outs.lots });
+  S.overlays = overlays({ meta: m, out: S.outs.terrain, urban: S.outs.urban, lots: S.outs.lots, buildings: S.outs.buildings });
   renderSide();
   compose();
 }
@@ -85,7 +85,7 @@ function renderSide() {
   }
 
   const sel = $("overlay");
-  const prev = sel.value || (S.outs.lots ? "lot" : S.outs.urban ? "district" : S.outs.terrain ? "buildable" : "none");
+  const prev = sel.value || (S.outs.buildings ? "building" : S.outs.lots ? "lot" : S.outs.urban ? "district" : S.outs.terrain ? "buildable" : "none");
   sel.innerHTML = S.overlays.map((o) => `<option value="${o.id}">${o.label}</option>`).join("");
   sel.value = S.overlays.some((o) => o.id === prev) ? prev : "none";
 
@@ -188,8 +188,29 @@ $("paramStep").addEventListener("change", renderParams);
 function renderSummary() {
   const el = $("summary");
   const T = S.outs.terrain, U = S.outs.urban, R = S.outs.roads, L = S.outs.lots, W = S.outs.walls;
+  const B = S.outs.buildings, A = S.outs.atlas, E = S.outs.export;
   if (!T) { el.textContent = "Analisi non ancora generata: premi Rigenera su terrain."; return; }
   let html = "";
+  if (B) {
+    const st = B.data.stats;
+    html += `<b>Edifici</b>: ${st.buildings} (${st.empty_lots} lotti liberi)<table>`;
+    for (const [u, n] of Object.entries(st.by_use)) html += `<tr><td>${u}</td><td class="n">${n}</td></tr>`;
+    html += `<tr><td>letti</td><td class="n">${st.beds}</td></tr><tr><td>letti per ospiti</td><td class="n">${st.guest_beds}</td></tr>`;
+    html += `<tr><td>postazioni di lavoro</td><td class="n">${st.workplaces}</td></tr></table><br>`;
+  }
+  if (A) {
+    const se = A.data.settlement;
+    html += `<b>Atlante</b>: <code>${se.id}</code>, ${Object.values(se.counts).reduce((a, b) => a + b, 0)} voci in <code>generated/${A.data.file}</code>`;
+    const c = A.data.changes;
+    if (c) html += `<br>rispetto al precedente: ${c.added.length} nuove, ${c.removed.length} tolte, ${c.changed.length} cambiate, ${c.unchanged} uguali`;
+    html += "<br><br>";
+  }
+  if (E) {
+    const st = E.data.stats;
+    html += `<b>Export</b>: ${st.regions.length} region in <code>${E.data.output}</code>, ${st.blocks_set} blocchi`;
+    if (st.missing_chunks) html += `, <b>${st.missing_chunks} chunk mancanti</b> (non pregenerati)`;
+    html += "<br><br>";
+  }
   if (L) {
     const st = L.data.stats;
     html += `<b>Lotti</b>: ${st.lots} lotti in ${st.blocks} isolati<table>`;
@@ -479,6 +500,13 @@ canvas.addEventListener("mousemove", (e) => {
     if (l) {
       lines.push(`lotto ${l.id} (isolato ${l.block}): ${l.area} blocchi, fronte ${l.frontage}`);
       lines.push(`  su ${l.road_level}, quota ${l.y_min}-${l.y_max}, pendenza ${l.slope_mean}%`);
+    }
+  }
+  if (G.building && S.outs.buildings && G.building[i]) {
+    const b = S.outs.buildings.data.buildings[G.building[i] - 1];
+    if (b) {
+      lines.push(`edificio ${b.id}: ${b.use}, ${b.width}x${b.depth}, ${b.floors} piani, facciata a ${b.facing}`);
+      lines.push(`  letti ${b.beds}${b.guest_beds ? " + " + b.guest_beds + " ospiti" : ""}, postazioni ${b.workplaces}, quota ${b.base_y}`);
     }
   }
   if (G.wall && G.wall[i]) lines.push(["", "mura", "porta nelle mura", "via di ronda"][G.wall[i]]);

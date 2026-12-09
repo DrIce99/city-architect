@@ -46,6 +46,7 @@ name = "ca-gen"
 version = "0.1.0"
 dependencies = [
  "ca-core",
+ "ca-mca",
  "libm",
  "serde",
  "serde_json",

@@ -114,6 +114,8 @@ pub mod kind {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Lot {
     pub id: String,
+    /// Cella del fronte da cui è nato il lotto [x, z]: base dell'ID stabile nell'atlante.
+    pub anchor: [i32; 2],
     pub block: String,
     pub district: Option<String>,
     pub area: usize,
@@ -136,6 +138,8 @@ pub struct Lot {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Block {
     pub id: String,
+    /// Prima cella dell'isolato in ordine di scansione [x, z].
+    pub anchor: [i32; 2],
     /// "isolato" | "verde"
     pub kind: String,
     pub district: Option<String>,
@@ -464,6 +468,10 @@ pub fn generate(t: &TerrainCtx, u: &LotsInput, cfg: &LotsConfig) -> LotsResult {
             stats.green_area += cells.len();
             blocks.push(Block {
                 id: format!("b{}", bid + 1),
+                anchor: [
+                    (first % w) as i32 + t.origin[0],
+                    (first / w) as i32 + t.origin[1],
+                ],
                 kind: "verde".into(),
                 district: district_name(first),
                 area: cells.len(),
@@ -609,7 +617,7 @@ pub fn generate(t: &TerrainCtx, u: &LotsInput, cfg: &LotsConfig) -> LotsResult {
             merged.entry(r).or_default().extend_from_slice(&groups[gi]);
         }
         let mut nl = 0;
-        for (_, mut g) in merged {
+        for (r, mut g) in merged {
             if g.is_empty() {
                 continue;
             }
@@ -620,8 +628,10 @@ pub fn generate(t: &TerrainCtx, u: &LotsInput, cfg: &LotsConfig) -> LotsResult {
                 kind_r.data[c as usize] = kind::LOTTO;
             }
             lot_cells.push(g.clone());
+            let a = seeds[r];
             lots.push(Lot {
                 id: format!("l{}", lid + 1),
+                anchor: [(a % w) as i32 + t.origin[0], (a / w) as i32 + t.origin[1]],
                 block: format!("b{}", bid + 1),
                 district: None,
                 area: g.len(),
@@ -641,6 +651,10 @@ pub fn generate(t: &TerrainCtx, u: &LotsInput, cfg: &LotsConfig) -> LotsResult {
         stats.courtyard_area += court;
         blocks.push(Block {
             id: format!("b{}", bid + 1),
+            anchor: [
+                (first % w) as i32 + t.origin[0],
+                (first / w) as i32 + t.origin[1],
+            ],
             kind: "isolato".into(),
             district: district_name(first),
             area: cells.len(),

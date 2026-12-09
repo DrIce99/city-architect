@@ -3,7 +3,10 @@
 //! Ogni passo ha un `inputs_hash` = hash(versione, configurazione del passo, hash a monte).
 //! Lo stato si calcola a catena: se cambia il terreno cambia l'hash atteso di tutti i passi dopo.
 
+use crate::atlas::{self, Atlas, AtlasChanges, AtlasConfig, AtlasInput};
+use crate::buildings::{self, Building, BuildingsConfig, BuildingsInput, BuildingsStats};
 use crate::ctx::TerrainCtx;
+use crate::export::{self, ExportConfig, ExportInput, ExportStats};
 use crate::lots::{self, Block, Lot, LotsConfig, LotsInput, LotsStats};
 use crate::roads::{self, LevelStats, RoadEdge, RoadNode, RoadsConfig, UrbanInput};
 use crate::terrain::{analyze, TerrainParams, TerrainSummary};
@@ -21,10 +24,19 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Passi in ordine. Ognuno dipende da quelli prima.
-pub const STEPS: [&str; 5] = ["terrain", "urban", "roads", "walls", "lots"];
+pub const STEPS: [&str; 8] = [
+    "terrain",
+    "urban",
+    "roads",
+    "walls",
+    "lots",
+    "buildings",
+    "atlas",
+    "export",
+];
 
 pub fn is_implemented(step: &str) -> bool {
-    matches!(step, "terrain" | "urban" | "roads" | "walls" | "lots")
+    STEPS.contains(&step)
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -71,6 +83,15 @@ pub fn roads_config(proj: &CityProject) -> Result<RoadsConfig> {
 pub fn walls_config(proj: &CityProject) -> Result<WallsConfig> {
     step_config(proj, "walls")
 }
+pub fn buildings_config(proj: &CityProject) -> Result<BuildingsConfig> {
+    step_config(proj, "buildings")
+}
+pub fn atlas_config(proj: &CityProject) -> Result<AtlasConfig> {
+    step_config(proj, "atlas")
+}
+pub fn export_config(proj: &CityProject) -> Result<ExportConfig> {
+    step_config(proj, "export")
+}
 pub fn lots_config(proj: &CityProject) -> Result<LotsConfig> {
     step_config(proj, "lots")
 }
@@ -114,7 +135,23 @@ fn expected(
     up.insert("walls".to_string(), wh);
     let lcfg = json!({ "lots": lots_config(proj)?, "seed": proj.seed });
     let lh = make_hash(lcfg, &up);
-    out.insert("lots", (lh, up));
+    out.insert("lots", (lh.clone(), up.clone()));
+
+    let mut up = up;
+    up.insert("lots".to_string(), lh);
+    let bcfg = json!({ "buildings": buildings_config(proj)?, "seed": proj.seed });
+    let bh = make_hash(bcfg, &up);
+    out.insert("buildings", (bh.clone(), up.clone()));
+
+    let mut up = up;
+    up.insert("buildings".to_string(), bh);
+    let acfg = json!({ "atlas": atlas_config(proj)?, "name": proj.name, "seed": proj.seed });
+    let ah = make_hash(acfg, &up);
+    out.insert("atlas", (ah.clone(), up.clone()));
+
+    let ecfg = json!({ "export": export_config(proj)?, "seed": proj.seed });
+    let eh = make_hash(ecfg, &up);
+    out.insert("export", (eh, up));
     Ok(out)
 }
 
@@ -504,6 +541,272 @@ pub fn run_lots(dir: &Path) -> Result<LotsOutput> {
 }
 
 // ---------------------------------------------------------------------------
+// buildings
+
+fn load_json<T: serde::de::DeserializeOwned>(dir: &Path, step: &str) -> Result<T> {
+    Ok(serde_json::from_str(&std::fs::read_to_string(
+        output_path(dir, step),
+    )?)?)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BuildingsOutputData {
+    pub config: BuildingsConfig,
+    pub stats: BuildingsStats,
+    pub layers: BTreeMap<String, LayerInfo>,
+    pub buildings: Vec<Building>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BuildingsOutput {
+    #[serde(flatten)]
+    pub header: StepHeader,
+    pub data: BuildingsOutputData,
+}
+
+pub fn run_buildings(dir: &Path) -> Result<BuildingsOutput> {
+    let proj = CityProject::load(dir)?;
+    let (ctx, _) = TerrainCtx::load(dir, &proj)?;
+    let exp = expected(&proj, &ctx.bundle)?;
+    for s in ["terrain", "urban", "roads", "walls", "lots"] {
+        require_fresh(dir, s, &exp)?;
+    }
+    let (u, density, district) = load_urban(dir, ctx.w, ctx.h)?;
+    let wo: WallsOutput = load_json(dir, "walls")?;
+    let lo: LotsOutput = load_json(dir, "lots")?;
+    let gen = dir.join(GENERATED_DIR);
+    let lot = Raster::<u16>::load(&gen.join("lots.lot.u16"), ctx.w, ctx.h)?;
+    let kind = Raster::<u8>::load(&gen.join("lots.kind.u8"), ctx.w, ctx.h)?;
+    let gates: Vec<[f64; 2]> = u
+        .data
+        .gates
+        .iter()
+        .map(|g| g.pos)
+        .chain(wo.data.walls.gates.iter().map(|g| g.pos))
+        .collect();
+    let cfg = buildings_config(&proj)?;
+    let bi = BuildingsInput {
+        lots: &lo.data.lots,
+        districts: &u.data.districts,
+        density: &density,
+        district: &district,
+        lot: &lot,
+        kind: &kind,
+        gates: &gates,
+    };
+    let res = buildings::generate(&ctx, &bi, &cfg, proj.seed);
+    res.building.save(&gen.join("buildings.building.u16"))?;
+    let mut layers = BTreeMap::new();
+    layers.insert(
+        "building".into(),
+        LayerInfo {
+            file: "buildings.building.u16".into(),
+            dtype: "u16".into(),
+            unit: "indice in buildings + 1, 0 = nessuno".into(),
+        },
+    );
+    let out = BuildingsOutput {
+        header: header("buildings", proj.seed, &exp),
+        data: BuildingsOutputData {
+            config: cfg,
+            stats: res.stats,
+            layers,
+            buildings: res.buildings,
+        },
+    };
+    write_json(&output_path(dir, "buildings"), &out)?;
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// atlas
+
+/// Il file dell'atlante vero e proprio, da caricare nel database.
+pub const ATLAS_FILE: &str = "atlante.json";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct AtlasOutputData {
+    pub config: AtlasConfig,
+    pub file: String,
+    pub settlement: atlas::Settlement,
+    /// differenze rispetto all'atlante precedente (se c'era)
+    pub changes: Option<AtlasChanges>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct AtlasOutput {
+    #[serde(flatten)]
+    pub header: StepHeader,
+    pub data: AtlasOutputData,
+}
+
+pub fn run_atlas(dir: &Path) -> Result<AtlasOutput> {
+    let proj = CityProject::load(dir)?;
+    let (ctx, _) = TerrainCtx::load(dir, &proj)?;
+    let exp = expected(&proj, &ctx.bundle)?;
+    for s in ["terrain", "urban", "roads", "walls", "lots", "buildings"] {
+        require_fresh(dir, s, &exp)?;
+    }
+    let (u, _, _) = load_urban(dir, ctx.w, ctx.h)?;
+    let r: RoadsOutput = load_json(dir, "roads")?;
+    let wo: WallsOutput = load_json(dir, "walls")?;
+    let lo: LotsOutput = load_json(dir, "lots")?;
+    let bo: BuildingsOutput = load_json(dir, "buildings")?;
+    let cfg = atlas_config(&proj)?;
+    let ground = |x: f64, z: f64| {
+        ctx.idx_abs(x, z)
+            .map(|i| ctx.ground_y(i))
+            .unwrap_or(ctx.bundle.meta.sea_level)
+    };
+    let ai = AtlasInput {
+        name: &proj.name,
+        seed: proj.seed,
+        nuclei: &u.data.nuclei,
+        districts: &u.data.districts,
+        gates: &u.data.gates,
+        pois: &u.data.pois,
+        nodes: &r.data.nodes,
+        edges: &r.data.edges,
+        walls: &wo.data.walls,
+        blocks: &lo.data.blocks,
+        lots: &lo.data.lots,
+        buildings: &bo.data.buildings,
+        ground: &ground,
+    };
+    let a = atlas::generate(&ai, &cfg);
+    let gen = dir.join(GENERATED_DIR);
+    let path = gen.join(ATLAS_FILE);
+    let changes = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Atlas>(&t).ok())
+        .map(|old| atlas::diff(&old, &a));
+    write_json(&path, &a)?;
+    let out = AtlasOutput {
+        header: header("atlas", proj.seed, &exp),
+        data: AtlasOutputData {
+            config: cfg,
+            file: ATLAS_FILE.into(),
+            settlement: a.settlement,
+            changes,
+        },
+    };
+    write_json(&output_path(dir, "atlas"), &out)?;
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// export
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ExportOutputData {
+    pub config: ExportConfig,
+    pub world: String,
+    pub output: String,
+    pub stats: ExportStats,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ExportOutput {
+    #[serde(flatten)]
+    pub header: StepHeader,
+    pub data: ExportOutputData,
+}
+
+/// Cartella `region` del mondo indicato (accetta sia il mondo sia la cartella region).
+pub fn region_dir(dir: &Path, world: &str) -> PathBuf {
+    let base = if world.is_empty() {
+        dir.join("world")
+    } else {
+        let p = PathBuf::from(world);
+        if p.is_absolute() {
+            p
+        } else {
+            dir.join(p)
+        }
+    };
+    if base.join("region").is_dir() {
+        base.join("region")
+    } else {
+        base
+    }
+}
+
+/// C'è un mondo da cui esportare?
+pub fn export_ready(dir: &Path) -> Result<bool> {
+    let proj = CityProject::load(dir)?;
+    let cfg = export_config(&proj)?;
+    let src = region_dir(dir, &cfg.params.world);
+    Ok(std::fs::read_dir(&src)
+        .map(|rd| {
+            rd.flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with(".mca"))
+        })
+        .unwrap_or(false))
+}
+
+pub fn run_export(dir: &Path) -> Result<ExportOutput> {
+    let proj = CityProject::load(dir)?;
+    let (ctx, _) = TerrainCtx::load(dir, &proj)?;
+    let exp = expected(&proj, &ctx.bundle)?;
+    for s in ["terrain", "urban", "roads", "walls", "lots", "buildings"] {
+        require_fresh(dir, s, &exp)?;
+    }
+    let cfg = export_config(&proj)?;
+    let src = region_dir(dir, &cfg.params.world);
+    let has_mca = std::fs::read_dir(&src)
+        .map(|rd| {
+            rd.flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with(".mca"))
+        })
+        .unwrap_or(false);
+    if !has_mca {
+        return err(format!(
+            "nessun file .mca in {}: indica il mondo in steps.export.params.world \
+             (la cartella del mondo o la sua cartella region)",
+            src.display()
+        ));
+    }
+    let r: RoadsOutput = load_json(dir, "roads")?;
+    let wo: WallsOutput = load_json(dir, "walls")?;
+    let bo: BuildingsOutput = load_json(dir, "buildings")?;
+    let gen = dir.join(GENERATED_DIR);
+    let kind = Raster::<u8>::load(&gen.join("lots.kind.u8"), ctx.w, ctx.h)?;
+    let lot = Raster::<u16>::load(&gen.join("lots.lot.u16"), ctx.w, ctx.h)?;
+    let wall = Raster::<u8>::load(&gen.join("walls.wall.u8"), ctx.w, ctx.h)?;
+    let ei = ExportInput {
+        kind: &kind,
+        lot: &lot,
+        edges: &r.data.edges,
+        wall: &wall,
+        walls: &wo.data.walls,
+        buildings: &bo.data.buildings,
+    };
+    let mut world = ca_mca::edit::World::new(Some(&src));
+    let mut stats = export::export(&ctx, &ei, &cfg, &mut world)?;
+    let out_dir = dir.join(&cfg.params.output);
+    if out_dir.exists() {
+        // via le region di un export precedente
+        for e in std::fs::read_dir(&out_dir)?.flatten() {
+            if e.file_name().to_string_lossy().ends_with(".mca") {
+                std::fs::remove_file(e.path())?;
+            }
+        }
+    }
+    stats.regions = world.save(&out_dir)?;
+    let out = ExportOutput {
+        header: header("export", proj.seed, &exp),
+        data: ExportOutputData {
+            world: src.display().to_string(),
+            output: out_dir.display().to_string(),
+            config: cfg,
+            stats,
+        },
+    };
+    write_json(&output_path(dir, "export"), &out)?;
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
 
 /// Esegue un passo. `"all"` esegue in ordine i passi implementati non aggiornati
 /// (ricalcolando lo stato dopo ognuno, così la catena si aggiorna).
@@ -514,6 +817,9 @@ pub fn run(dir: &Path, step: &str) -> Result<Vec<String>> {
             let st = status(dir)?;
             let me = st.iter().find(|x| x.step == s).unwrap();
             if me.state == "mancante" || me.state == "da_rigenerare" {
+                if s == "export" && !export_ready(dir)? {
+                    continue; // nessun mondo indicato: l'export si lancia a parte
+                }
                 run(dir, s)?;
                 done.push(s.to_string());
             }
@@ -535,6 +841,15 @@ pub fn run(dir: &Path, step: &str) -> Result<Vec<String>> {
         }
         "lots" => {
             run_lots(dir)?;
+        }
+        "buildings" => {
+            run_buildings(dir)?;
+        }
+        "atlas" => {
+            run_atlas(dir)?;
+        }
+        "export" => {
+            run_export(dir)?;
         }
         s if STEPS.contains(&s) => return err(format!("il passo '{s}' non è ancora implementato")),
         s => {
@@ -578,6 +893,18 @@ pub fn default_project(
     steps.insert(
         "lots".into(),
         serde_json::to_value(LotsConfig::default()).unwrap(),
+    );
+    steps.insert(
+        "buildings".into(),
+        serde_json::to_value(BuildingsConfig::default()).unwrap(),
+    );
+    steps.insert(
+        "atlas".into(),
+        serde_json::to_value(AtlasConfig::default()).unwrap(),
+    );
+    steps.insert(
+        "export".into(),
+        serde_json::to_value(ExportConfig::default()).unwrap(),
     );
     CityProject {
         format: ca_core::project::PROJECT_FORMAT.into(),
