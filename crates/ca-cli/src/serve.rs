@@ -37,9 +37,31 @@ const EMBEDDED: &[(&str, &str, &str)] = &[
 
 pub fn serve(dir: &Path, port: u16, viewer_dir: Option<PathBuf>) -> Result<(), String> {
     CityProject::load(dir).map_err(|e| e.to_string())?;
-    let addr = format!("127.0.0.1:{port}");
-    let server = Server::http(&addr).map_err(|e| format!("impossibile aprire {addr}: {e}"))?;
-    println!("viewer su http://{addr}  (Ctrl+C per fermare)");
+    // Su Windows alcune porte sono riservate (Hyper-V, WSL, Docker) e il bind fallisce:
+    // si provano le porte successive e infine una porta libera scelta dal sistema.
+    let mut server = None;
+    let mut errors = Vec::new();
+    for p in (port..port.saturating_add(10)).chain(std::iter::once(0)) {
+        let addr = format!("127.0.0.1:{p}");
+        match Server::http(&addr) {
+            Ok(s) => {
+                server = Some(s);
+                break;
+            }
+            Err(e) => errors.push(format!("  {addr}: {e}")),
+        }
+    }
+    let server =
+        server.ok_or_else(|| format!("impossibile aprire una porta:\n{}", errors.join("\n")))?;
+    if !errors.is_empty() {
+        eprintln!("porte non disponibili:\n{}", errors.join("\n"));
+    }
+    let addr = match server.server_addr() {
+        tiny_http::ListenAddr::IP(a) => a.to_string(),
+        #[allow(unreachable_patterns)]
+        other => other.to_string(),
+    };
+    println!("viewer su http://{addr}  (lascia aperta questa finestra; Ctrl+C per fermare)");
     for req in server.incoming_requests() {
         if let Err(e) = handle(dir, viewer_dir.as_deref(), req) {
             eprintln!("errore nella risposta: {e}");
