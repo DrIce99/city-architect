@@ -9,8 +9,9 @@ capitale/
 │  ├─ terrain.json
 │  ├─ ground.u16  water.u16  canopy.u16  biome.u8  [valid.u8]
 └─ generated/                output dei passi, rigenerabili
-   ├─ terrain.json
-   └─ terrain.<layer>.<u8|u16>
+   ├─ terrain.json   terrain.<layer>.<u8|u16>
+   ├─ urban.json     urban.density.u8  urban.district.u8
+   └─ roads.json
 ```
 
 Coordinate: blocchi assoluti di Minecraft. Nei raster la cella (0,0) è l'angolo nord-ovest
@@ -101,3 +102,67 @@ o se è cambiato un passo a monte.
 
 `data.summary` contiene il conteggio per classe, gli specchi d'acqua (mare, laghi, fiumi con
 area, quota e bounding box) e i punti notevoli (`cima`, `terrazzo`) con posizione e quota.
+
+## Fase 2: `steps.urban`
+
+```json
+"urban": {
+  "params": {
+    "center": [512, 512], "radius": 400,
+    "density": { "center": 1.0, "edge": 0.15, "gamma": 1.6 },
+    "form": "organico", "auto_nuclei": true, "gates_count": 4,
+    "slope_cost": 4.0, "water_cost": 6.0, "nucleus_radius": 0.3, "min_buildable": 0.15
+  },
+  "nuclei":    [ { "id": "amm", "kind": "amministrativo", "pos": [512, 480], "weight": 1.0 } ],
+  "districts": [ { "id": "porto_vecchio", "nucleus": "porto", "form": "organico", "seed": 12 } ],
+  "pois":      [ { "id": "castello", "kind": "monumento", "polygon": [[480,440],[545,440],[545,500],[480,500]] } ],
+  "gates":     [ { "id": "porta_nord", "pos": [505, 90] } ]
+}
+```
+
+- **Distanza di fatica**: la distanza dal nucleo amministrativo cresce di `1 + slope_cost x pendenza`
+  e di `water_cost` volte attraverso fiumi e laghi; il mare non si attraversa. La città è l'insieme
+  delle celle entro `radius` di fatica.
+- **Densità**: `D = D_e + (D_c - D_e) x (1 - r/R)^γ`, con r = distanza di fatica. Ogni nucleo
+  secondario aggiunge un picco `peso x D_c x (1 - r_k / (nucleus_radius x R))^γ`. Il risultato
+  si moltiplica per `0,35 + 0,65 x edificabilità` ed è zero sotto `min_buildable` e dentro i POI.
+- **Nuclei automatici** (con `auto_nuclei`): amministrativo sul punto più edificabile vicino a
+  `center`; porto sulla riva del mare (o del fiume) più vicina al centro; religioso sul punto più
+  alto entro 0,6 R; commerciale a 0,35 R verso il porto; artigiano lungo il fiume.
+- **Quartieri**: ogni cella appartiene al nucleo più vicino in distanza di fatica.
+- **Porte**: `gates_count` raggi a intervalli regolari; la porta sta dove il raggio esce dalla città,
+  mai verso il mare.
+
+`urban.json` contiene `config` (parametri risolti), `center`, `radius`, `footprint_area`, `nuclei`
+(`auto: true` se proposti dal generatore), `districts` (con `form`, `seed`, `area`, `mean_density`),
+`gates`, `pois` e i layer `density` (0-255) e `district` (indice, 255 = fuori città).
+
+## Fase 2: `steps.roads`
+
+```json
+"roads": {
+  "params": {
+    "max_grade":   { "arteria": 0.08, "secondaria": 0.15, "vicolo": 0.4 },
+    "width":       { "arteria": 5, "secondaria": 3, "vicolo": 2 },
+    "bridge_cost": { "arteria": 20, "secondaria": 40, "vicolo": null },
+    "spacing": { "center": 18, "edge": 45 },
+    "alley_min_density": 0.65, "alley_spacing": 0.55,
+    "grade_penalty": 30, "prune": 0.4, "grid_angle": null, "simplify": 0.75
+  },
+  "fixed": [ { "id": "via_regia", "level": "arteria", "points": [[505, 90], [512, 480]] } ]
+}
+```
+
+- **Costo di un passo**: lunghezza x (1 + 0,3 x (pendenza/max)^2), più `grade_penalty x (pendenza/max - 1)^2`
+  oltre il massimo (così nascono i tornanti); sull'acqua si aggiunge `bridge_cost` (`null` = vietato).
+- **Arterie**: da ogni porta e ogni nucleo al nucleo amministrativo, più un collegamento tra nuclei
+  vicini. Si fondono con quelle già tracciate.
+- **Secondarie e vicoli**: punti per quartiere con passo `spacing` (dal centro alla periferia secondo
+  la densità), collegati col grafo di Gabriel; nelle forme `radiale` e `ortogonale` restano solo i
+  collegamenti lungo raggi/anelli o assi. I vicoli nascono dove la densità supera `alley_min_density`.
+  `prune` toglie una parte dei collegamenti non indispensabili, più in periferia che al centro.
+- I tracciati vengono raddrizzati dove il terreno lo permette e semplificati con tolleranza `simplify`.
+
+`roads.json`: `stats` per livello (numero, lunghezza, ponti), `nodes` (`porta`, `nucleo`, `incrocio`,
+con `ref` all'id della porta o del nucleo) ed `edges` con `a`, `b`, `level`, `width`, `district`,
+`length`, `max_grade`, `bridge` e `polyline` di punti `[x, z, y]`.

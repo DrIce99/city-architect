@@ -89,13 +89,16 @@ fn state(dir: &Path) -> Result<serde_json::Value, String> {
     )
     .map_err(|e| e.to_string())?;
     let status = pipeline::status(dir).map_err(|e| e.to_string())?;
-    let terrain_out: serde_json::Value =
-        std::fs::read_to_string(pipeline::output_path(dir, "terrain"))
+    let mut outputs = serde_json::Map::new();
+    for step in pipeline::STEPS {
+        let v: serde_json::Value = std::fs::read_to_string(pipeline::output_path(dir, step))
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or(serde_json::Value::Null);
+        outputs.insert(step.to_string(), v);
+    }
     Ok(
-        json!({ "project": proj, "terrain_meta": terrain_meta, "status": status, "outputs": { "terrain": terrain_out } }),
+        json!({ "project": proj, "terrain_meta": terrain_meta, "status": status, "outputs": outputs }),
     )
 }
 

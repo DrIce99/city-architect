@@ -25,15 +25,25 @@
     <label class="row">Opacità <input id="opacity" type="range" min="0" max="100" value="70"></label>
     <label class="check"><input id="contours" type="checkbox" checked> Curve di livello ogni <input id="contourStep" type="number" min="1" max="32" value="4" class="tiny"> blocchi</label>
     <label class="check"><input id="trees" type="checkbox" checked> Alberi</label>
-    <label class="check"><input id="features" type="checkbox" checked> Punti notevoli</label>
+    <label class="check"><input id="features" type="checkbox"> Punti notevoli del terreno</label>
+    <label class="check"><input id="roads" type="checkbox" checked> Strade</label>
+    <label class="check"><input id="nuclei" type="checkbox" checked> Nuclei e porte</label>
     <div id="legend"></div>
   </section>
 
   <section>
-    <h2>Parametri dell'analisi</h2>
+    <h2>Parametri</h2>
+    <label class="row">Passo
+      <select id="paramStep">
+        <option value="terrain">terrain: analisi del terreno</option>
+        <option value="urban">urban: nuclei e densità</option>
+        <option value="roads">roads: strade</option>
+      </select>
+    </label>
     <form id="params"></form>
+    <div class="muted small">Nuclei, porte, quartieri e monumenti (POI) si scrivono in city.json; i forma per quartiere vanno in "overrides".</div>
     <div class="buttons">
-      <button id="saveRun" type="button">Salva e rigenera</button>
+      <button id="saveRun" type="button">Salva e rigenera tutto</button>
       <button id="reset" type="button" class="secondary">Annulla modifiche</button>
     </div>
     <div id="msg" class="muted"></div>

@@ -241,3 +241,107 @@ pub fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
+
+/// Chiave di coda deterministica: costo (f32 positivo, ordinabile come bit) poi indice.
+#[inline]
+pub fn heap_key(cost: f32, idx: usize) -> u64 {
+    ((cost.max(0.0).to_bits() as u64) << 32) | idx as u64
+}
+
+pub const NEIGH8: [(i32, i32, f32); 8] = [
+    (1, 0, 1.0),
+    (-1, 0, 1.0),
+    (0, 1, 1.0),
+    (0, -1, 1.0),
+    (1, 1, std::f32::consts::SQRT_2),
+    (-1, 1, std::f32::consts::SQRT_2),
+    (1, -1, std::f32::consts::SQRT_2),
+    (-1, -1, std::f32::consts::SQRT_2),
+];
+
+/// Distanza di costo (Dijkstra, 8 vicini) da più sorgenti. `step(from, to, len)` dà il costo
+/// del passo o `None` se non si passa. Restituisce costo minimo e sorgente (indice in `sources`).
+pub fn cost_distance(
+    w: usize,
+    h: usize,
+    sources: &[usize],
+    max_cost: f32,
+    step: impl Fn(usize, usize, f32) -> Option<f32>,
+) -> (Vec<f32>, Vec<u32>) {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let n = w * h;
+    let mut d = vec![f32::INFINITY; n];
+    let mut lab = vec![NONE; n];
+    let mut heap = BinaryHeap::new();
+    for (k, &s) in sources.iter().enumerate() {
+        if s < n && d[s] > 0.0 {
+            d[s] = 0.0;
+            lab[s] = k as u32;
+            heap.push(Reverse(heap_key(0.0, s)));
+        }
+    }
+    while let Some(Reverse(key)) = heap.pop() {
+        let i = (key & 0xFFFF_FFFF) as usize;
+        let c = f32::from_bits((key >> 32) as u32);
+        if c > d[i] {
+            continue;
+        }
+        let (x, z) = ((i % w) as i32, (i / w) as i32);
+        for &(dx, dz, len) in &NEIGH8 {
+            let (nx, nz) = (x + dx, z + dz);
+            if nx < 0 || nz < 0 || nx >= w as i32 || nz >= h as i32 {
+                continue;
+            }
+            let j = nz as usize * w + nx as usize;
+            if let Some(sc) = step(i, j, len) {
+                let nc = c + sc;
+                if nc < d[j] && nc <= max_cost {
+                    d[j] = nc;
+                    lab[j] = lab[i];
+                    heap.push(Reverse(heap_key(nc, j)));
+                }
+            }
+        }
+    }
+    (d, lab)
+}
+
+/// Celle dentro un poligono (regola pari-dispari sui centri delle celle).
+/// Coordinate del poligono relative all'origine del raster.
+pub fn rasterize_polygon(w: usize, h: usize, poly: &[[f64; 2]], out: &mut [bool]) {
+    if poly.len() < 3 {
+        return;
+    }
+    let (mut z0, mut z1) = (f64::MAX, f64::MIN);
+    for p in poly {
+        z0 = z0.min(p[1]);
+        z1 = z1.max(p[1]);
+    }
+    let za = z0.floor().max(0.0) as usize;
+    let zb = (z1.ceil().max(0.0) as usize).min(h.saturating_sub(1));
+    for z in za..=zb {
+        let cz = z as f64 + 0.5;
+        let mut xs: Vec<f64> = Vec::new();
+        for k in 0..poly.len() {
+            let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+            if (a[1] <= cz) != (b[1] <= cz) {
+                xs.push(a[0] + (cz - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
+            }
+        }
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        for pair in xs.chunks(2) {
+            if pair.len() < 2 {
+                break;
+            }
+            let xa = (pair[0] - 0.5).ceil().max(0.0) as usize;
+            let xb = (pair[1] - 0.5).floor();
+            if xb < 0.0 {
+                continue;
+            }
+            for x in xa..=(xb as usize).min(w - 1) {
+                out[z * w + x] = true;
+            }
+        }
+    }
+}

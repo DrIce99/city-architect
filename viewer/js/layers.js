@@ -26,6 +26,14 @@ const RED_GREEN = [[0, [178, 34, 34]], [0.5, [235, 200, 60]], [1, [40, 150, 70]]
 const GREEN_RED = [[0, [40, 150, 70]], [0.5, [235, 200, 60]], [1, [178, 34, 34]]];
 const BLUES = [[0, [20, 60, 150]], [0.4, [90, 170, 220]], [1, [240, 245, 250]]];
 const FOREST = [[0, [245, 245, 235]], [1, [20, 90, 40]]];
+const DENSITY = [[0, [250, 240, 200]], [0.5, [240, 150, 60]], [1, [150, 30, 40]]];
+const DISTRICT_COLORS = [[228, 120, 90], [90, 150, 225], [190, 110, 210], [235, 190, 70], [110, 190, 120], [90, 200, 200], [200, 140, 100], [160, 160, 220]];
+export function districtColor(i) { return DISTRICT_COLORS[i % DISTRICT_COLORS.length]; }
+export const ROAD_STYLE = {
+  arteria: { color: "#8c1d18", casing: "#fff4e0", min: 2.5 },
+  secondaria: { color: "#2b2b2b", casing: "#f4f1ea", min: 1.5 },
+  vicolo: { color: "#6d6d6d", casing: null, min: 1 },
+};
 
 function cssRamp(stops) {
   return "linear-gradient(to right, " + stops.map(([t, c]) => `rgb(${c.join(",")}) ${t * 100}%`).join(", ") + ")";
@@ -74,6 +82,19 @@ export function overlays(ctx) {
         color: (v) => (v === 0 ? null : ramp(FOREST)(v / 255)),
         legend: { type: "ramp", css: cssRamp(FOREST), labels: ["0%", "50%", "100%"] },
         describe: (v) => Math.round((v / 255) * 100) + "%" },
+    );
+  }
+  if (ctx.urban) {
+    const ds = ctx.urban.data.districts;
+    list.push(
+      { id: "density", label: "Densità urbana", src: "generated", layer: "density",
+        color: (v) => (v === 0 ? null : ramp(DENSITY)(v / 255)),
+        legend: { type: "ramp", css: cssRamp(DENSITY), labels: ["0", "0,5", "1"] },
+        describe: (v) => (v / 255).toFixed(2) },
+      { id: "district", label: "Quartieri", src: "generated", layer: "district",
+        color: (v) => (v === 255 ? null : districtColor(v)),
+        legend: { type: "cat", items: ds.map((d, i) => [`${d.id} (${d.form})`, districtColor(i)]) },
+        describe: (v) => (v === 255 ? "fuori città" : ds[v] ? ds[v].id : "?") },
     );
   }
   const biomes = ctx.meta.biomes || [];

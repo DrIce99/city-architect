@@ -3,7 +3,7 @@
 Generatore di città per il mondo Minecraft del progetto MMORPG. Motore in Rust,
 viewer HTML/JS con vista dall'alto. Gira su un PC senza GPU e senza Minecraft.
 
-Stato: **fase 1 (analisi del terreno)** completa. Fasi 2-3 (nuclei, densità, strade, lotti) in arrivo.
+Stato: **fase 1** (analisi del terreno) e **fase 2** (nuclei, quartieri, densità, strade) pronte. Fase 3 (lotti) in arrivo.
 
 ## Requisiti
 
@@ -55,7 +55,7 @@ Se il server salva in LZ4 (`region-file-compression=lz4`), riportalo a `deflate`
 | `cityarch synth <cartella> [--seed N] [--size N]` | Terreno sintetico per provare senza export |
 | `cityarch extract <mondo> --bbox x1,z1,x2,z2 -o <cartella>` | Dai file `.mca` al pacchetto del terreno |
 | `cityarch new <progetto> --terrain <cartella>` | Crea `city.json` con i parametri predefiniti |
-| `cityarch run <passo\|all> [-p progetto]` | Rigenera un passo, o tutti quelli non aggiornati |
+| `cityarch run <passo\|all> [-p progetto]` | Rigenera un passo (`terrain`, `urban`, `roads`), o tutti quelli non aggiornati |
 | `cityarch status [-p progetto]` | Stato dei passi |
 | `cityarch serve [-p progetto] [--port N] [--viewer viewer]` | Viewer locale; `--viewer` serve i file da disco (utile se modifichi il viewer) |
 
@@ -64,7 +64,7 @@ Se il server salva in LZ4 (`region-file-compression=lz4`), riportalo a `deflate`
 ```
 crates/ca-core   tipi comuni: Raster, RNG deterministico, hash, city.json, pacchetto del terreno
 crates/ca-mca    lettura dei file region .mca ed estrazione del terreno
-crates/ca-gen    passi della pipeline (terrain; poi urban, roads, lots) e terreno sintetico
+crates/ca-gen    passi della pipeline (terrain, urban, roads; poi lots) e terreno sintetico
 crates/ca-cli    binario `cityarch` e server del viewer
 viewer/          HTML/JS puro, Canvas 2D, incluso nel binario
 docs/formato.md  formato del progetto e dei file generati
@@ -76,3 +76,24 @@ Stesso seed, stessi parametri e stessa versione danno gli stessi byte. RNG imple
 (xoshiro256**), seed derivati per passo e per quartiere, `BTreeMap` al posto di `HashMap`, funzioni
 matematiche da `libm`, nessuna data nei file. `cargo test` controlla gli hash golden in
 `crates/ca-gen/tests/golden.rs`: se cambiano senza volerlo, qualcosa ha rotto il determinismo.
+
+## Pipeline
+
+| Passo | Cosa produce |
+| --- | --- |
+| `terrain` | pendenza, classi, acqua (mare/lago/fiume/stagno), piena, bosco, edificabilità, cime e terrazzi |
+| `urban` | nuclei (amministrativo, commerciale, porto, religioso, artigiano; proposti in automatico se non li scrivi), quartieri, porte, campo di densità |
+| `roads` | arterie tra porte e nuclei, strade secondarie e vicoli; forma per quartiere: `organico`, `radiale`, `ortogonale` |
+
+Ogni passo si rigenera da solo. Se cambi un parametro, `status` segna come "da rigenerare" quel passo
+e quelli dopo; `run all` li rifà in ordine. Per cambiare forma o seed di un solo quartiere:
+
+```json
+"overrides": {
+  "district:amministrativo": { "form": "radiale" },
+  "district:religioso": { "form": "ortogonale", "seed": 99 }
+}
+```
+
+I punti delle strade di un quartiere dipendono solo dal suo seed: rigenerarlo con un altro seed
+non sposta i punti degli altri quartieri (le strade di confine possono cambiare).
