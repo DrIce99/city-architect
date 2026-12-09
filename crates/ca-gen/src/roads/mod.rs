@@ -13,6 +13,7 @@ use crate::grid::{heap_key, rasterize_polygon, NEIGH8, NONE};
 use crate::terrain::{class, water};
 use crate::urban::{District, Gate, Nucleus, PoiIn};
 use ca_core::output::round2;
+use ca_core::rng::hash2_f64;
 use ca_core::{Raster, Rng};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -56,8 +57,13 @@ impl Default for Spacing {
 pub struct RoadsParams {
     /// Pendenza massima "comoda" per livello (dislivello / distanza).
     pub max_grade: PerLevel<f64>,
-    /// Larghezza in blocchi.
+    /// Larghezza minima in blocchi (strade di periferia, poco importanti).
     pub width: PerLevel<u32>,
+    /// Larghezza massima: la larghezza di ogni strada va da `width` a `width_max`
+    /// secondo densità e lunghezza (le strade di attraversamento sono più larghe).
+    pub width_max: PerLevel<u32>,
+    /// Blocchi in più per le strade del quartiere commerciale (spazio per le bancarelle).
+    pub market_width: u32,
     /// Costo per blocco di ponte; `null` = quel livello non attraversa l'acqua.
     pub bridge_cost: PerLevel<Option<f64>>,
     pub spacing: Spacing,
@@ -87,6 +93,12 @@ impl Default for RoadsParams {
                 secondaria: 3,
                 vicolo: 2,
             },
+            width_max: PerLevel {
+                arteria: 8,
+                secondaria: 6,
+                vicolo: 2,
+            },
+            market_width: 2,
             bridge_cost: PerLevel {
                 arteria: Some(20.0),
                 secondaria: Some(40.0),
@@ -573,7 +585,7 @@ impl Router<'_> {
 }
 
 /// Douglas-Peucker su punti 2D; restituisce gli indici tenuti.
-fn simplify(pts: &[[f64; 2]], tol: f64) -> Vec<usize> {
+pub(crate) fn simplify(pts: &[[f64; 2]], tol: f64) -> Vec<usize> {
     fn rec(pts: &[[f64; 2]], a: usize, b: usize, tol: f64, keep: &mut Vec<bool>) {
         if b <= a + 1 {
             return;
@@ -651,7 +663,8 @@ pub fn generate(t: &TerrainCtx, u: &UrbanInput, cfg: &RoadsConfig, seed: u64) ->
     let (w, h) = (t.w, t.h);
     let n = w * h;
     let mut blocked = vec![false; n];
-    for poi in u.pois {
+    // le piazze si attraversano; gli altri POI no
+    for poi in u.pois.iter().filter(|q| q.kind != "piazza") {
         let rel: Vec<[f64; 2]> = poi
             .polygon
             .iter()
@@ -1287,13 +1300,40 @@ pub fn generate(t: &TerrainCtx, u: &UrbanInput, cfg: &RoadsConfig, seed: u64) ->
             .iter()
             .any(|&c| t.water_kind.data[c] != water::NESSUNA);
         let mid = e.cells[e.cells.len() / 2];
-        let district = (u.district.data[mid] != 255)
-            .then(|| {
-                u.districts
-                    .get(u.district.data[mid] as usize)
-                    .map(|d| d.id.clone())
-            })
-            .flatten();
+        let dist_k = (u.district.data[mid] != 255).then(|| u.district.data[mid] as usize);
+        let district = dist_k
+            .and_then(|k| u.districts.get(k))
+            .map(|d| d.id.clone());
+        // larghezza: densità media lungo il tracciato e, per le secondarie, lunghezza
+        // (le strade lunghe attraversano il quartiere), più una piccola variazione
+        let dens = e
+            .cells
+            .iter()
+            .map(|&c| u.density.data[c] as f64)
+            .sum::<f64>()
+            / e.cells.len() as f64
+            / 255.0;
+        let jit = hash2_f64(seed ^ 0x57_1d_74, (mid % w) as i64, (mid / w) as i64) - 0.5;
+        let f = match e.level {
+            0 => dens + 0.2 * jit,
+            _ => {
+                0.55 * dens
+                    + 0.45 * (length / (2.5 * p.spacing.center.max(1.0))).min(1.0)
+                    + 0.3 * jit
+            }
+        }
+        .clamp(0.0, 1.0);
+        let (w0, w1) = (
+            p.width.get(e.level),
+            p.width_max.get(e.level).max(p.width.get(e.level)),
+        );
+        let mut width = lerp(w0 as f64, w1 as f64, f).round() as u32;
+        let market = dist_k
+            .and_then(|k| u.districts.get(k))
+            .is_some_and(|d| d.kind == "commerciale");
+        if market && e.level > 0 {
+            width += p.market_width;
+        }
         let level = LEVELS[e.level].to_string();
         let st = stats.get_mut(&level).unwrap();
         st.count += 1;
@@ -1303,7 +1343,7 @@ pub fn generate(t: &TerrainCtx, u: &UrbanInput, cfg: &RoadsConfig, seed: u64) ->
             id: format!("e{}", edges.len() + 1),
             a: node_id[e.a].clone(),
             b: node_id[e.b].clone(),
-            width: p.width.get(e.level),
+            width,
             level,
             district,
             length: round2(length),

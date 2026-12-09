@@ -4,13 +4,16 @@
 //! 2. Isolati = zone edificabili della città separate dalle strade.
 //! 3. In ogni isolato, la fascia profonda `depth` lungo le strade si divide in lotti larghi
 //!    circa `frontage` sul fronte strada; il resto è cortile interno.
-//!    Fronte e profondità dipendono dalla densità: lotti stretti al centro, larghi in periferia.
+//!    Fronte e profondità dipendono dalla densità (lotti stretti al centro, larghi in periferia)
+//!    e dalla larghezza della strada su cui si affacciano (case più grandi sulle strade larghe).
+//! 4. Piazze, mura e via di ronda occupano spazio come le strade.
 
 use crate::ctx::TerrainCtx;
 use crate::grid::{components, distance, rasterize_polygon, NONE};
 use crate::roads::{RoadEdge, LEVELS};
 use crate::terrain::{class, water};
 use crate::urban::{District, PoiIn};
+use crate::walls::cell as wall_cell;
 use ca_core::output::round2;
 use ca_core::rng::derive_seed;
 use ca_core::{Raster, Rng};
@@ -41,6 +44,13 @@ pub struct LotsParams {
     pub min_block_area: usize,
     /// Variazione casuale del fronte (0.2 = ±20%).
     pub jitter: f64,
+    /// Quanto la larghezza della strada ingrandisce il lotto: fattore (larghezza / ref_width)^road_influence.
+    /// 0 = la strada non conta.
+    pub road_influence: f64,
+    /// Larghezza di strada che non cambia il lotto.
+    pub ref_width: f64,
+    /// Larghezza "equivalente" di una piazza (per i lotti che vi si affacciano).
+    pub square_width: f64,
 }
 impl Default for CenterEdge {
     fn default() -> Self {
@@ -66,6 +76,9 @@ impl Default for LotsParams {
             min_density: 0.05,
             min_block_area: 40,
             jitter: 0.2,
+            road_influence: 0.6,
+            ref_width: 4.0,
+            square_width: 8.0,
         }
     }
 }
@@ -82,6 +95,8 @@ pub struct LotsInput<'a> {
     pub density: &'a Raster<u8>,
     pub district: &'a Raster<u8>,
     pub edges: &'a [RoadEdge],
+    /// Raster del passo walls (codici in `walls::cell`), se c'è.
+    pub wall: Option<&'a Raster<u8>>,
 }
 
 /// Codici di `kind`.
@@ -92,6 +107,8 @@ pub mod kind {
     pub const CORTILE: u8 = 3;
     pub const VERDE: u8 = 4;
     pub const MONUMENTO: u8 = 5;
+    pub const PIAZZA: u8 = 6;
+    pub const MURA: u8 = 7;
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -137,6 +154,8 @@ pub struct LotsStats {
     pub courtyard_area: usize,
     pub green_area: usize,
     pub road_area: usize,
+    pub square_area: usize,
+    pub wall_area: usize,
 }
 
 pub struct LotsResult {
@@ -152,8 +171,14 @@ pub struct LotsResult {
 
 /// Livello di strada per cella: 0 nessuna, 1 arteria, 2 secondaria, 3 vicolo.
 pub fn rasterize_roads(t: &TerrainCtx, edges: &[RoadEdge]) -> Raster<u8> {
+    rasterize_roads_w(t, edges).0
+}
+
+/// Come `rasterize_roads`, più la larghezza della strada più larga che copre la cella.
+pub fn rasterize_roads_w(t: &TerrainCtx, edges: &[RoadEdge]) -> (Raster<u8>, Raster<u8>) {
     let (w, h) = (t.w, t.h);
     let mut r = Raster::new(w, h, 0u8);
+    let mut wr = Raster::new(w, h, 0u8);
     let (ox, oz) = (t.origin[0] as f64, t.origin[1] as f64);
     for e in edges {
         let code = LEVELS.iter().position(|l| *l == e.level).unwrap_or(1) as u8 + 1;
@@ -181,12 +206,14 @@ pub fn rasterize_roads(t: &TerrainCtx, edges: &[RoadEdge]) -> Raster<u8> {
                         if *c == 0 || code < *c {
                             *c = code;
                         }
+                        let ww = &mut wr.data[z * w + x];
+                        *ww = (*ww).max(e.width.min(255) as u8);
                     }
                 }
             }
         }
     }
-    r
+    (r, wr)
 }
 
 /// Contorno esterno di un insieme di celle (4-connesso), vertici agli angoli delle celle,
@@ -278,6 +305,9 @@ pub fn trace_outline(
         .collect()
 }
 
+/// Su cosa si affaccia un lotto (`road_level`).
+pub const FRONT_LEVELS: [&str; 5] = ["arteria", "secondaria", "vicolo", "piazza", "ronda"];
+
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
@@ -286,22 +316,50 @@ pub fn generate(t: &TerrainCtx, u: &LotsInput, cfg: &LotsConfig) -> LotsResult {
     let p = &cfg.params;
     let (w, h) = (t.w, t.h);
     let n = w * h;
-    let roads = rasterize_roads(t, u.edges);
+    let (road_lvl, road_w) = rasterize_roads_w(t, u.edges);
     let mut poi = vec![false; n];
+    let mut square = vec![false; n];
     for q in u.pois {
         let rel: Vec<[f64; 2]> = q
             .polygon
             .iter()
             .map(|v| [v[0] - t.origin[0] as f64, v[1] - t.origin[1] as f64])
             .collect();
-        rasterize_polygon(w, h, &rel, &mut poi);
+        if q.kind == "piazza" {
+            rasterize_polygon(w, h, &rel, &mut square);
+        } else {
+            rasterize_polygon(w, h, &rel, &mut poi);
+        }
     }
+    let wall_at = |i: usize| u.wall.map_or(wall_cell::NESSUNO, |r| r.data[i]);
+    // livello di fronte per cella: 1 arteria, 2 secondaria, 3 vicolo, 4 piazza, 5 ronda
+    let mut roads = Raster::new(w, h, 0u8);
+    let mut width = vec![0f64; n];
+    for i in 0..n {
+        let wc = wall_at(i);
+        if wc == wall_cell::MURA {
+            continue; // le mura interrompono le strade
+        }
+        if square[i] {
+            roads.data[i] = 4;
+            width[i] = p.square_width;
+        } else if road_lvl.data[i] != 0 {
+            roads.data[i] = road_lvl.data[i];
+            width[i] = road_w.data[i] as f64;
+        } else if wc == wall_cell::RONDA || wc == wall_cell::PORTA {
+            roads.data[i] = 5;
+            width[i] = p.ref_width;
+        }
+    }
+    // priorità del fronte: piazza, arteria, secondaria, vicolo, ronda
+    let rank = |c: u8| [9u8, 1, 2, 3, 0, 4][c.min(5) as usize];
     let min_d = (p.min_density * 255.0).round() as u8;
     let region: Vec<bool> = (0..n)
         .map(|i| {
             u.district.data[i] != 255
                 && roads.data[i] == 0
                 && !poi[i]
+                && wall_at(i) == wall_cell::NESSUNO
                 && t.water_kind.data[i] == water::NESSUNA
                 && t.class.data[i] != class::SCOGLIERA
                 && t.class.data[i] != class::SCONOSCIUTO
@@ -313,7 +371,11 @@ pub fn generate(t: &TerrainCtx, u: &LotsInput, cfg: &LotsConfig) -> LotsResult {
 
     let mut kind_r = Raster::new(w, h, kind::NESSUNO);
     for i in 0..n {
-        if is_road[i] {
+        if wall_at(i) == wall_cell::MURA {
+            kind_r.data[i] = kind::MURA;
+        } else if square[i] {
+            kind_r.data[i] = kind::PIAZZA;
+        } else if is_road[i] {
             kind_r.data[i] = kind::STRADA;
         } else if poi[i] && u.district.data[i] != 255 {
             kind_r.data[i] = kind::MONUMENTO;
@@ -337,8 +399,18 @@ pub fn generate(t: &TerrainCtx, u: &LotsInput, cfg: &LotsConfig) -> LotsResult {
         lot_area: 0,
         courtyard_area: 0,
         green_area: 0,
-        road_area: is_road.iter().filter(|&&b| b).count(),
+        road_area: 0,
+        square_area: 0,
+        wall_area: 0,
     };
+    for &k in &kind_r.data {
+        match k {
+            kind::STRADA => stats.road_area += 1,
+            kind::PIAZZA => stats.square_area += 1,
+            kind::MURA => stats.wall_area += 1,
+            _ => {}
+        }
+    }
 
     let neighbors4 = |i: usize| {
         let (x, z) = (i % w, i / w);
@@ -412,18 +484,36 @@ pub fn generate(t: &TerrainCtx, u: &LotsInput, cfg: &LotsConfig) -> LotsResult {
         let front = lerp(p.frontage.edge, p.frontage.center, dens).max(3.0);
         let depth = lerp(p.depth.edge, p.depth.center, dens).max(3.0) as f32;
 
-        // semi lungo il fronte strada, distanziati di circa `front`
+        // fattore della strada: case più grandi sulle strade larghe
+        let road_factor = |c: usize| {
+            let rw = neighbors4(c)
+                .iter()
+                .filter(|&&j| j != NONE && is_road[j as usize])
+                .map(|&j| width[j as usize])
+                .fold(0.0f64, f64::max)
+                .max(1.0);
+            libm::pow(rw / p.ref_width.max(1.0), p.road_influence).clamp(0.5, 2.5)
+        };
+        // semi lungo il fronte strada, distanziati di circa `front`; prima le strade larghe
+        let mut order: Vec<(u32, usize)> = frontage_cells
+            .iter()
+            .map(|&c| ((road_factor(c) * 1000.0) as u32, c))
+            .collect();
+        order.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         let mut seeds: Vec<usize> = Vec::new();
         let mut need: Vec<f64> = Vec::new();
-        for &c in &frontage_cells {
+        let mut seed_depth: Vec<f32> = Vec::new();
+        for &(_, c) in &order {
             let (x, z) = ((c % w) as f64, (c / w) as f64);
             let ok = seeds.iter().zip(&need).all(|(&s, &r)| {
                 let (sx, sz) = ((s % w) as f64, (s / w) as f64);
                 (sx - x).powi(2) + (sz - z).powi(2) >= r * r
             });
             if ok {
+                let rf = road_factor(c);
                 seeds.push(c);
-                need.push(front * (1.0 + p.jitter * (rng.f64() * 2.0 - 1.0)));
+                need.push(front * rf * (1.0 + p.jitter * (rng.f64() * 2.0 - 1.0)));
+                seed_depth.push(depth * rf as f32);
             }
         }
         // crescita dai semi dentro la fascia lungo la strada, per distanza in linea d'aria dal
@@ -452,7 +542,7 @@ pub fn generate(t: &TerrainCtx, u: &LotsInput, cfg: &LotsConfig) -> LotsResult {
                     continue;
                 }
                 let Some(&lj) = local.get(&j) else { continue };
-                if label[lj] == NONE && road_dist[j as usize] <= depth {
+                if label[lj] == NONE && road_dist[j as usize] <= seed_depth[s] {
                     heap.push(std::cmp::Reverse((d2(j as usize, seeds[s]), j as usize, s)));
                 }
             }
@@ -591,7 +681,10 @@ pub fn generate(t: &TerrainCtx, u: &LotsInput, cfg: &LotsConfig) -> LotsResult {
             for j in neighbors4(c) {
                 if j != NONE && is_road[j as usize] {
                     on_front = true;
-                    best_level = best_level.min(roads.data[j as usize]);
+                    let lv = roads.data[j as usize];
+                    if best_level == u8::MAX || rank(lv) < rank(best_level) {
+                        best_level = lv;
+                    }
                     fx += (j as usize % w) as f64 - x;
                     fz += (j as usize / w) as f64 - z;
                 }
@@ -615,7 +708,7 @@ pub fn generate(t: &TerrainCtx, u: &LotsInput, cfg: &LotsConfig) -> LotsResult {
         }
         let fl = (fx * fx + fz * fz).sqrt().max(1e-9);
         l.frontage = front;
-        l.road_level = LEVELS
+        l.road_level = FRONT_LEVELS
             .get(best_level.wrapping_sub(1) as usize)
             .unwrap_or(&"secondaria")
             .to_string();

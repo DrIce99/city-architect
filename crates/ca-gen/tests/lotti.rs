@@ -7,9 +7,19 @@ use ca_gen::roads::{self, RoadsConfig, UrbanInput};
 use ca_gen::synth;
 use ca_gen::terrain::{water, TerrainParams};
 use ca_gen::urban::{self, UrbanConfig};
+use ca_gen::walls::{self, cell, WallsConfig, WallsInput};
 use std::collections::BTreeMap;
 
 fn lotti(seed: u64, form: &str) -> (TerrainCtx, lots::LotsResult) {
+    let (t, l, _) = lotti_mura(seed, form, "nessuna");
+    (t, l)
+}
+
+fn lotti_mura(
+    seed: u64,
+    form: &str,
+    mode: &str,
+) -> (TerrainCtx, lots::LotsResult, walls::WallsResult) {
     let t = TerrainCtx::from_params(synth::generate(42, 384), &TerrainParams::default());
     let mut cfg = UrbanConfig::default();
     cfg.params.radius = 150.0;
@@ -24,15 +34,27 @@ fn lotti(seed: u64, form: &str) -> (TerrainCtx, lots::LotsResult) {
         district: &u.district,
     };
     let r = roads::generate(&t, &ui, &RoadsConfig::default(), seed);
+    let mut wcfg = WallsConfig::default();
+    wcfg.params.mode = mode.into();
+    let wi = WallsInput {
+        nuclei: &u.nuclei,
+        districts: &u.districts,
+        density: &u.density,
+        district: &u.district,
+        footprint_area: u.footprint_area,
+        edges: &r.edges,
+    };
+    let wr = walls::generate(&t, &wi, &wcfg);
     let li = LotsInput {
         districts: &u.districts,
         pois: &u.pois,
         density: &u.density,
         district: &u.district,
         edges: &r.edges,
+        wall: Some(&wr.wall),
     };
     let l = lots::generate(&t, &li, &LotsConfig::default());
-    (t, l)
+    (t, l, wr)
 }
 
 fn hash(l: &lots::LotsResult) -> String {
@@ -96,6 +118,62 @@ fn lotti_coerenti() {
 }
 
 #[test]
+fn mura_nei_vari_modi() {
+    let (_, l0, w0) = lotti_mura(7, "organico", "nessuna");
+    assert_eq!(w0.walls.mode, "nessuna");
+    assert!(w0.wall.data.iter().all(|&c| c == cell::NESSUNO));
+    assert_eq!(l0.stats.wall_area, 0);
+    let mut prev_area = 0;
+    for mode in ["centro", "tutta"] {
+        let (t, l, w) = lotti_mura(7, "organico", mode);
+        assert_eq!(w.walls.mode, mode);
+        assert!(w.walls.protected_area > prev_area, "{mode}: area protetta");
+        prev_area = w.walls.protected_area;
+        if mode == "tutta" {
+            assert!(!w.walls.gates.is_empty(), "{mode}: nessuna porta");
+        }
+        assert!(!w.walls.towers.is_empty(), "{mode}: nessuna torre");
+        assert!(l.stats.wall_area > 0);
+        for i in 0..w.wall.data.len() {
+            if w.wall.data[i] != cell::NESSUNO {
+                assert_eq!(
+                    t.water_kind.data[i],
+                    water::NESSUNA,
+                    "{mode}: mura in acqua"
+                );
+                assert_eq!(l.lot.data[i], 0, "{mode}: lotto sulle mura");
+            }
+        }
+    }
+}
+
+#[test]
+fn piazza_e_strade_larghe() {
+    let (_, l) = lotti(7, "organico");
+    assert!(l.stats.square_area > 100, "piazza del mercato mancante");
+    assert!(
+        l.lots.iter().any(|x| x.road_level == "piazza"),
+        "nessun lotto sulla piazza"
+    );
+    // lotti sulle arterie in media più grandi di quelli sui vicoli
+    let mean = |lv: &str| {
+        let v: Vec<f64> = l
+            .lots
+            .iter()
+            .filter(|x| x.road_level == lv)
+            .map(|x| x.area as f64)
+            .collect();
+        v.iter().sum::<f64>() / v.len().max(1) as f64
+    };
+    assert!(
+        mean("arteria") > mean("vicolo"),
+        "{} vs {}",
+        mean("arteria"),
+        mean("vicolo")
+    );
+}
+
+#[test]
 fn golden_lotti() {
     let (_, l) = lotti(7, "organico");
     let h = hash(&l);
@@ -103,4 +181,4 @@ fn golden_lotti() {
     assert_eq!(h, GOLDEN_LOTS, "lots è cambiato");
 }
 
-const GOLDEN_LOTS: &str = "fnv:92521944b84c2fea";
+const GOLDEN_LOTS: &str = "fnv:71205123f30fe432";

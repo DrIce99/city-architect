@@ -8,6 +8,7 @@ use crate::lots::{self, Block, Lot, LotsConfig, LotsInput, LotsStats};
 use crate::roads::{self, LevelStats, RoadEdge, RoadNode, RoadsConfig, UrbanInput};
 use crate::terrain::{analyze, TerrainParams, TerrainSummary};
 use crate::urban::{self, District, Gate, Nucleus, PoiIn, UrbanConfig};
+use crate::walls::{self, Walls, WallsConfig, WallsInput};
 use ca_core::bundle::TerrainBundle;
 use ca_core::hash::hash_json;
 use ca_core::output::{read_header, write_json, StepHeader};
@@ -20,10 +21,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Passi in ordine. Ognuno dipende da quelli prima.
-pub const STEPS: [&str; 4] = ["terrain", "urban", "roads", "lots"];
+pub const STEPS: [&str; 5] = ["terrain", "urban", "roads", "walls", "lots"];
 
 pub fn is_implemented(step: &str) -> bool {
-    matches!(step, "terrain" | "urban" | "roads" | "lots")
+    matches!(step, "terrain" | "urban" | "roads" | "walls" | "lots")
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -67,6 +68,9 @@ pub fn urban_config(proj: &CityProject) -> Result<UrbanConfig> {
 pub fn roads_config(proj: &CityProject) -> Result<RoadsConfig> {
     step_config(proj, "roads")
 }
+pub fn walls_config(proj: &CityProject) -> Result<WallsConfig> {
+    step_config(proj, "walls")
+}
 pub fn lots_config(proj: &CityProject) -> Result<LotsConfig> {
     step_config(proj, "lots")
 }
@@ -102,6 +106,12 @@ fn expected(
 
     let mut up = up;
     up.insert("roads".to_string(), rh);
+    let wcfg = json!({ "walls": walls_config(proj)?, "seed": proj.seed });
+    let wh = make_hash(wcfg, &up);
+    out.insert("walls", (wh.clone(), up.clone()));
+
+    let mut up = up;
+    up.insert("walls".to_string(), wh);
     let lcfg = json!({ "lots": lots_config(proj)?, "seed": proj.seed });
     let lh = make_hash(lcfg, &up);
     out.insert("lots", (lh, up));
@@ -349,6 +359,67 @@ pub fn run_roads(dir: &Path) -> Result<RoadsOutput> {
 }
 
 // ---------------------------------------------------------------------------
+// walls
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct WallsOutputData {
+    pub config: WallsConfig,
+    #[serde(flatten)]
+    pub walls: Walls,
+    pub layers: BTreeMap<String, LayerInfo>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct WallsOutput {
+    #[serde(flatten)]
+    pub header: StepHeader,
+    pub data: WallsOutputData,
+}
+
+pub fn run_walls(dir: &Path) -> Result<WallsOutput> {
+    let proj = CityProject::load(dir)?;
+    let (ctx, _) = TerrainCtx::load(dir, &proj)?;
+    let exp = expected(&proj, &ctx.bundle)?;
+    for s in ["terrain", "urban", "roads"] {
+        require_fresh(dir, s, &exp)?;
+    }
+    let (u, density, district) = load_urban(dir, ctx.w, ctx.h)?;
+    let r: RoadsOutput =
+        serde_json::from_str(&std::fs::read_to_string(output_path(dir, "roads"))?)?;
+    let cfg = walls_config(&proj)?;
+    let wi = WallsInput {
+        nuclei: &u.data.nuclei,
+        districts: &u.data.districts,
+        density: &density,
+        district: &district,
+        footprint_area: u.data.footprint_area,
+        edges: &r.data.edges,
+    };
+    let res = walls::generate(&ctx, &wi, &cfg);
+    let gen = dir.join(GENERATED_DIR);
+    res.wall.save(&gen.join("walls.wall.u8"))?;
+    let mut layers = BTreeMap::new();
+    layers.insert(
+        "wall".into(),
+        LayerInfo {
+            file: "walls.wall.u8".into(),
+            dtype: "u8".into(),
+            unit: "0 nessuno, 1 mura, 2 porta, 3 via di ronda".into(),
+        },
+    );
+    let out = WallsOutput {
+        header: header("walls", proj.seed, &exp),
+        data: WallsOutputData {
+            config: cfg,
+            walls: res.walls,
+            layers,
+        },
+    };
+    write_json(&output_path(dir, "walls"), &out)?;
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
 // lots
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -371,12 +442,13 @@ pub fn run_lots(dir: &Path) -> Result<LotsOutput> {
     let proj = CityProject::load(dir)?;
     let (ctx, _) = TerrainCtx::load(dir, &proj)?;
     let exp = expected(&proj, &ctx.bundle)?;
-    for s in ["terrain", "urban", "roads"] {
+    for s in ["terrain", "urban", "roads", "walls"] {
         require_fresh(dir, s, &exp)?;
     }
     let (u, density, district) = load_urban(dir, ctx.w, ctx.h)?;
     let r: RoadsOutput =
         serde_json::from_str(&std::fs::read_to_string(output_path(dir, "roads"))?)?;
+    let wall = Raster::<u8>::load(&dir.join(GENERATED_DIR).join("walls.wall.u8"), ctx.w, ctx.h)?;
     let cfg = lots_config(&proj)?;
     let li = LotsInput {
         districts: &u.data.districts,
@@ -384,6 +456,7 @@ pub fn run_lots(dir: &Path) -> Result<LotsOutput> {
         density: &density,
         district: &district,
         edges: &r.data.edges,
+        wall: Some(&wall),
     };
     let res = lots::generate(&ctx, &li, &cfg);
     let gen = dir.join(GENERATED_DIR);
@@ -412,7 +485,8 @@ pub fn run_lots(dir: &Path) -> Result<LotsOutput> {
         LayerInfo {
             file: "lots.kind.u8".into(),
             dtype: "u8".into(),
-            unit: "0 nessuno, 1 strada, 2 lotto, 3 cortile, 4 verde, 5 monumento".into(),
+            unit: "0 nessuno, 1 strada, 2 lotto, 3 cortile, 4 verde, 5 monumento, 6 piazza, 7 mura"
+                .into(),
         },
     );
     let out = LotsOutput {
@@ -456,6 +530,9 @@ pub fn run(dir: &Path, step: &str) -> Result<Vec<String>> {
         "roads" => {
             run_roads(dir)?;
         }
+        "walls" => {
+            run_walls(dir)?;
+        }
         "lots" => {
             run_lots(dir)?;
         }
@@ -493,6 +570,10 @@ pub fn default_project(
     steps.insert(
         "roads".into(),
         serde_json::to_value(RoadsConfig::default()).unwrap(),
+    );
+    steps.insert(
+        "walls".into(),
+        serde_json::to_value(WallsConfig::default()).unwrap(),
     );
     steps.insert(
         "lots".into(),

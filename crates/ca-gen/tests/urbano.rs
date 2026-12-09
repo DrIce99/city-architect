@@ -101,6 +101,31 @@ fn citta_coerente() {
 }
 
 #[test]
+fn larghezze_variabili() {
+    let (_, u, r) = city(7, "organico");
+    assert!(
+        u.pois.iter().any(|q| q.kind == "piazza"),
+        "piazza del mercato mancante"
+    );
+    let widths = |lv: &str| -> Vec<u32> {
+        r.edges
+            .iter()
+            .filter(|e| e.level == lv)
+            .map(|e| e.width)
+            .collect()
+    };
+    let (a, s) = (widths("arteria"), widths("secondaria"));
+    let max_s = *s.iter().max().unwrap();
+    let min_s = *s.iter().min().unwrap();
+    assert!(max_s > min_s, "secondarie tutte uguali");
+    let mean = |v: &[u32]| v.iter().sum::<u32>() as f64 / v.len() as f64;
+    assert!(
+        mean(&a) > mean(&s),
+        "arterie non più larghe delle secondarie"
+    );
+}
+
+#[test]
 fn golden_urbano() {
     let (_, u, r) = city(7, "organico");
     let h = hash(&u, &r);
@@ -108,4 +133,4 @@ fn golden_urbano() {
     assert_eq!(h, GOLDEN_URBAN, "urban o roads sono cambiati");
 }
 
-const GOLDEN_URBAN: &str = "fnv:dc4fc871622835b9";
+const GOLDEN_URBAN: &str = "fnv:82c0fd2f6fffa4e0";

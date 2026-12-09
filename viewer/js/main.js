@@ -33,16 +33,32 @@ async function loadAll() {
   }
   S.terrain = t;
   S.gen = {};
-  for (const step of ["terrain", "urban", "lots"]) {
+  for (const step of ["terrain", "urban", "walls", "lots"]) {
     const o = S.outs[step];
     if (!o || !o.data.layers) continue;
     for (const [name, l] of Object.entries(o.data.layers)) {
       S.gen[name] = await getRaster("generated", l.file, l.dtype);
     }
   }
+  S.wallImage = S.gen.wall ? wallImage(m.width, m.depth, S.gen.wall) : null;
   S.overlays = overlays({ meta: m, out: S.outs.terrain, urban: S.outs.urban, lots: S.outs.lots });
   renderSide();
   compose();
+}
+
+// Mura come immagine: 1 mura, 2 porta, 3 via di ronda.
+function wallImage(w, h, data) {
+  const img = new Uint8ClampedArray(w * h * 4);
+  const col = [null, [40, 40, 46, 255], [150, 70, 40, 255], [190, 170, 140, 170]];
+  for (let i = 0; i < w * h; i++) {
+    const c = col[data[i]];
+    if (!c) continue;
+    img.set(c, i * 4);
+  }
+  const off = document.createElement("canvas");
+  off.width = w; off.height = h;
+  off.getContext("2d").putImageData(new ImageData(img, w, h), 0, 0);
+  return off;
 }
 
 // ---------- pannello laterale ----------
@@ -171,14 +187,26 @@ $("paramStep").addEventListener("change", renderParams);
 
 function renderSummary() {
   const el = $("summary");
-  const T = S.outs.terrain, U = S.outs.urban, R = S.outs.roads, L = S.outs.lots;
+  const T = S.outs.terrain, U = S.outs.urban, R = S.outs.roads, L = S.outs.lots, W = S.outs.walls;
   if (!T) { el.textContent = "Analisi non ancora generata: premi Rigenera su terrain."; return; }
   let html = "";
   if (L) {
     const st = L.data.stats;
     html += `<b>Lotti</b>: ${st.lots} lotti in ${st.blocks} isolati<table>`;
     html += `<tr><td>area dei lotti</td><td class="n">${st.lot_area}</td></tr><tr><td>cortili</td><td class="n">${st.courtyard_area}</td></tr>`;
-    html += `<tr><td>verde</td><td class="n">${st.green_area}</td></tr><tr><td>strade</td><td class="n">${st.road_area}</td></tr></table><br>`;
+    html += `<tr><td>verde</td><td class="n">${st.green_area}</td></tr><tr><td>strade</td><td class="n">${st.road_area}</td></tr>`;
+    html += `<tr><td>piazze</td><td class="n">${st.square_area ?? 0}</td></tr><tr><td>mura</td><td class="n">${st.wall_area ?? 0}</td></tr></table><br>`;
+  }
+  if (W) {
+    const d = W.data;
+    const cfgMode = d.config && d.config.params ? d.config.params.mode : "";
+    html += `<b>Mura</b>: ${d.mode}${cfgMode === "auto" ? " (scelta automatica)" : ""}`;
+    if (d.mode !== "nessuna") {
+      html += `<table><tr><td>proteggono</td><td>${d.protected.join(", ")}</td></tr>`;
+      html += `<tr><td>lunghezza</td><td class="n">${Math.round(d.length)} blocchi</td></tr>`;
+      html += `<tr><td>porte</td><td class="n">${d.gates.length}</td></tr><tr><td>torri</td><td class="n">${d.towers.length}</td></tr></table>`;
+    }
+    html += "<br>";
   }
   if (U) {
     html += `<b>Città</b>: raggio ${U.data.radius}, ${U.data.footprint_area} blocchi<table>`;
@@ -274,7 +302,7 @@ function compose() {
 }
 
 for (const id of ["overlay", "opacity", "contours", "contourStep", "trees"]) $(id).addEventListener("input", compose);
-for (const id of ["features", "roads", "nuclei"]) $(id).addEventListener("input", draw);
+for (const id of ["features", "roads", "walls", "nuclei"]) $(id).addEventListener("input", draw);
 
 // ---------- disegno, zoom e spostamento ----------
 
@@ -305,6 +333,7 @@ function draw() {
   g.drawImage(S.image, 0, 0);
   g.setTransform(1, 0, 0, 1, 0, 0);
   if ($("roads").checked && S.outs.roads) drawRoads();
+  if ($("walls").checked) drawWalls();
   if ($("features").checked && S.outs.terrain) drawFeatures();
   if ($("nuclei").checked && S.outs.urban) drawNuclei();
 }
@@ -328,6 +357,37 @@ function drawRoads() {
         g.stroke();
       }
     }
+  }
+}
+
+function drawWalls() {
+  const v = S.view;
+  // piazze (sopra le strade che le attraversano)
+  if (S.outs.urban) {
+    for (const q of S.outs.urban.data.pois) {
+      if (q.kind !== "piazza") continue;
+      g.beginPath();
+      q.polygon.forEach((p, i) => { const [sx, sy] = toScreen(p[0], p[1]); if (i) g.lineTo(sx, sy); else g.moveTo(sx, sy); });
+      g.closePath();
+      g.fillStyle = "#e9cf94";
+      g.strokeStyle = "#8a6a2a";
+      g.lineWidth = 1.5 * devicePixelRatio;
+      g.fill(); g.stroke();
+    }
+  }
+  if (!S.wallImage || !S.outs.walls) return;
+  g.imageSmoothingEnabled = false;
+  g.setTransform(v.scale, 0, 0, v.scale, v.ox, v.oy);
+  g.drawImage(S.wallImage, 0, 0);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  const W = S.outs.walls.data;
+  const r = Math.max(3 * devicePixelRatio, 3 * v.scale);
+  g.fillStyle = "#2a2a30";
+  g.strokeStyle = "#f4f1ea";
+  g.lineWidth = 1.5 * devicePixelRatio;
+  for (const t of W.towers) {
+    const [sx, sy] = toScreen(t[0], t[1]);
+    g.beginPath(); g.rect(sx - r, sy - r, 2 * r, 2 * r); g.fill(); g.stroke();
   }
 }
 
@@ -421,6 +481,7 @@ canvas.addEventListener("mousemove", (e) => {
       lines.push(`  su ${l.road_level}, quota ${l.y_min}-${l.y_max}, pendenza ${l.slope_mean}%`);
     }
   }
+  if (G.wall && G.wall[i]) lines.push(["", "mura", "porta nelle mura", "via di ronda"][G.wall[i]]);
   $("hover").textContent = lines.join("\n");
 });
 canvas.addEventListener("mouseleave", () => { $("hover").textContent = ""; });

@@ -54,6 +54,9 @@ pub struct UrbanParams {
     pub nucleus_radius: f64,
     /// Sotto questa edificabilità (0-1) la densità è zero.
     pub min_buildable: f64,
+    /// Piazze automatiche per tipo di nucleo: [lunghezza, larghezza] in blocchi.
+    /// Il lato lungo punta verso il nucleo amministrativo.
+    pub squares: BTreeMap<String, [f64; 2]>,
 }
 impl Default for UrbanParams {
     fn default() -> Self {
@@ -68,6 +71,7 @@ impl Default for UrbanParams {
             water_cost: 6.0,
             nucleus_radius: 0.3,
             min_buildable: 0.15,
+            squares: BTreeMap::from([("commerciale".to_string(), [32.0, 22.0])]),
         }
     }
 }
@@ -395,6 +399,67 @@ pub fn generate(
         }
     }
 
+    // --- Piazze automatiche (mercato) ---
+    let mut pois = cfg.pois.clone();
+    let mut square_mask = vec![false; n];
+    for (nu, c) in &nuclei {
+        let Some(&[len, wid]) = p.squares.get(&nu.kind) else {
+            continue;
+        };
+        let id = format!("piazza_{}", nu.id);
+        if pois.iter().any(|q| q.id == id) {
+            continue;
+        }
+        let (cx, cz) = ((c % w) as f64 + 0.5, (c / w) as f64 + 0.5);
+        let (mx, mz) = ((main_cell % w) as f64 + 0.5, (main_cell / w) as f64 + 0.5);
+        let ang = if *c == main_cell {
+            0.0
+        } else {
+            libm::atan2(mz - cz, mx - cx)
+        };
+        let (ca, sa) = (libm::cos(ang), libm::sin(ang));
+        // si rimpicciolisce finché il terreno lo consente
+        for scale in [1.0, 0.85, 0.7, 0.55] {
+            let (hl, hw) = (len * scale / 2.0, wid * scale / 2.0);
+            let corners: Vec<[f64; 2]> = [(-hl, -hw), (hl, -hw), (hl, hw), (-hl, hw)]
+                .iter()
+                .map(|&(a, b)| [cx + a * ca - b * sa, cz + a * sa + b * ca])
+                .collect();
+            let mut m = vec![false; n];
+            rasterize_polygon(w, h, &corners, &mut m);
+            let cells: Vec<usize> = (0..n).filter(|&i| m[i]).collect();
+            let good = cells
+                .iter()
+                .filter(|&&i| {
+                    land(i)
+                        && t.class.data[i] != class::SCOGLIERA
+                        && !poi_mask[i]
+                        && !square_mask[i]
+                        && t.buildable.data[i] as f64 / 255.0 >= p.min_buildable
+                })
+                .count();
+            if cells.len() >= 16 && good as f64 >= cells.len() as f64 * 0.9 {
+                for &i in &cells {
+                    square_mask[i] = true;
+                }
+                pois.push(PoiIn {
+                    id,
+                    kind: "piazza".into(),
+                    polygon: corners
+                        .iter()
+                        .map(|q| {
+                            [
+                                round2(q[0] + t.origin[0] as f64),
+                                round2(q[1] + t.origin[1] as f64),
+                            ]
+                        })
+                        .collect(),
+                });
+                break;
+            }
+        }
+    }
+
     // --- Quartieri: regioni di fatica dei nuclei ---
     let sources: Vec<usize> = nuclei.iter().map(|(_, c)| *c).collect();
     let (d_near, lab) = cost_distance(w, h, &sources, (r_city * 1.6) as f32, step);
@@ -427,7 +492,7 @@ pub fn generate(
         } else {
             0.35 + 0.65 * b
         };
-        if poi_mask[i] {
+        if poi_mask[i] || square_mask[i] {
             d = 0.0;
         }
         let v = (d.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -538,7 +603,7 @@ pub fn generate(
         nuclei: nuclei.into_iter().map(|(nu, _)| nu).collect(),
         districts,
         gates,
-        pois: cfg.pois.clone(),
+        pois,
         density,
         district,
         footprint_area,

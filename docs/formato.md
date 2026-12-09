@@ -111,7 +111,8 @@ area, quota e bounding box) e i punti notevoli (`cima`, `terrazzo`) con posizion
     "center": [512, 512], "radius": 400,
     "density": { "center": 1.0, "edge": 0.15, "gamma": 1.6 },
     "form": "organico", "auto_nuclei": true, "gates_count": 4,
-    "slope_cost": 4.0, "water_cost": 6.0, "nucleus_radius": 0.3, "min_buildable": 0.15
+    "slope_cost": 4.0, "water_cost": 6.0, "nucleus_radius": 0.3, "min_buildable": 0.15,
+    "squares": { "commerciale": [32, 22] }
   },
   "nuclei":    [ { "id": "amm", "kind": "amministrativo", "pos": [512, 480], "weight": 1.0 } ],
   "districts": [ { "id": "porto_vecchio", "nucleus": "porto", "form": "organico", "seed": 12 } ],
@@ -130,6 +131,11 @@ area, quota e bounding box) e i punti notevoli (`cima`, `terrazzo`) con posizion
   `center`; porto sulla riva del mare (o del fiume) più vicina al centro; religioso sul punto più
   alto entro 0,6 R; commerciale a 0,35 R verso il porto; artigiano lungo il fiume.
 - **Quartieri**: ogni cella appartiene al nucleo più vicino in distanza di fatica.
+- **Piazze** (`squares`): per ogni tipo di nucleo elencato, una piazza rettangolare
+  `[lunghezza, larghezza]` centrata sul nucleo, col lato lungo verso il nucleo amministrativo.
+  Se il terreno non basta si rimpicciolisce (fino al 55%). Diventa un POI di tipo `piazza`:
+  le strade la attraversano, i lotti vi si affacciano. Per aggiungerne una al centro:
+  `"squares": { "commerciale": [32, 22], "amministrativo": [24, 18] }`; `{}` = nessuna piazza.
 - **Porte**: `gates_count` raggi a intervalli regolari; la porta sta dove il raggio esce dalla città,
   mai verso il mare.
 
@@ -144,6 +150,8 @@ area, quota e bounding box) e i punti notevoli (`cima`, `terrazzo`) con posizion
   "params": {
     "max_grade":   { "arteria": 0.08, "secondaria": 0.15, "vicolo": 0.4 },
     "width":       { "arteria": 5, "secondaria": 3, "vicolo": 2 },
+    "width_max":   { "arteria": 8, "secondaria": 6, "vicolo": 2 },
+    "market_width": 2,
     "bridge_cost": { "arteria": 20, "secondaria": 40, "vicolo": null },
     "spacing": { "center": 18, "edge": 45 },
     "alley_min_density": 0.65, "alley_spacing": 0.55,
@@ -163,11 +171,47 @@ area, quota e bounding box) e i punti notevoli (`cima`, `terrazzo`) con posizion
   largo; nelle forme `radiale` e `ortogonale` si usa il grafo di Gabriel e restano solo i
   collegamenti lungo raggi/anelli o assi. I vicoli nascono dove la densità supera `alley_min_density`.
   `prune` toglie una parte dei collegamenti non indispensabili, più in periferia che al centro.
+- **Larghezza**: ogni strada ha la sua, tra `width` e `width_max` del suo livello. Per le arterie
+  conta la densità media lungo il tracciato; per secondarie e vicoli anche la lunghezza (le strade
+  lunghe attraversano il quartiere e sono più larghe), più una piccola variazione. Nel quartiere
+  commerciale secondarie e vicoli hanno `market_width` blocchi in più, per le bancarelle.
 - I tracciati vengono raddrizzati dove il terreno lo permette e semplificati con tolleranza `simplify`.
 
 `roads.json`: `stats` per livello (numero, lunghezza, ponti), `nodes` (`porta`, `nucleo`, `incrocio`,
 con `ref` all'id della porta o del nucleo) ed `edges` con `a`, `b`, `level`, `width`, `district`,
 `length`, `max_grade`, `bridge` e `polyline` di punti `[x, z, y]`.
+
+## Fase 3: `steps.walls`
+
+```json
+"walls": {
+  "params": {
+    "mode": "auto", "districts": [], "min_density": 0.12,
+    "thickness": 3, "clearance": 3, "smooth": 8, "tower_spacing": 28,
+    "secondary_gates": false, "water_margin": 3,
+    "auto_min_area": 25000, "auto_partial_area": 200000
+  }
+}
+```
+
+- **`mode`**: `nessuna`; `centro` (il quartiere del nucleo amministrativo); `parziale` (i quartieri
+  in `districts`, o se è vuoto quelli con densità media sopra la mediana, sempre col centro);
+  `tutta` (tutti i quartieri); `auto` sceglie dall'area della città: sotto `auto_min_area` nessuna,
+  fino a `auto_partial_area` tutta, oltre parziale. In `walls.json`, `mode` è il modo effettivo.
+- **Tracciato**: le celle protette con densità almeno `min_density` vengono levigate (`smooth`),
+  si tiene il pezzo più grande e si chiudono i buchi. Le strade che corrono lungo il bordo restano
+  fuori (le mura si costruiscono accanto, non sopra), e le strisce più sottili di mura + ronda si
+  tolgono.
+- **Spazio occupato**: una fascia di mura spessa `thickness` e, all'interno, la via di ronda larga
+  `clearance` (libera, fa da strada per i lotti). Entro `water_margin` blocchi dall'acqua le mura
+  non si costruiscono: fiumi, laghi e mare fanno da difesa.
+- **Porte**: dove un'arteria attraversa le mura (anche una secondaria, con `secondary_gates`).
+  Le altre strade vengono interrotte dalle mura.
+- **Torri**: ogni `tower_spacing` blocchi lungo il tracciato, non sulle porte né sull'acqua.
+
+`walls.json`: `mode`, `protected` (quartieri), `protected_area`, `length`, `gates` (`id`, `pos`,
+`level`, `width`), `towers` (`[x, z]`), `outline` (tracciato chiuso). Layer `walls.wall.u8`:
+0 nessuno, 1 mura, 2 porta, 3 via di ronda.
 
 ## Fase 3: `steps.lots`
 
@@ -177,7 +221,8 @@ con `ref` all'id della porta o del nucleo) ed `edges` con `a`, `b`, `level`, `wi
     "frontage": { "center": 7, "edge": 16 },
     "depth":    { "center": 12, "edge": 24 },
     "min_area": 24, "min_frontage": 3, "min_density": 0.05,
-    "min_block_area": 40, "jitter": 0.2
+    "min_block_area": 40, "jitter": 0.2,
+    "road_influence": 0.6, "ref_width": 4, "square_width": 8
   }
 }
 ```
@@ -189,13 +234,18 @@ con `ref` all'id della porta o del nucleo) ed `edges` con `a`, `b`, `level`, `wi
   alla periferia secondo la densità, ± `jitter`); ogni seme cresce verso l'interno fino a `depth`.
   Quello che resta dentro l'isolato è cortile. Lotti sotto `min_area` o con fronte sotto
   `min_frontage` si fondono col vicino.
-- Nessun seed proprio: il risultato dipende solo da terreno, urban, roads e parametri.
+- **Strada e dimensione delle case**: fronte e profondità si moltiplicano per
+  `(larghezza della strada / ref_width)^road_influence` (tra 0,5 e 2,5): sulle strade larghe lotti
+  più grandi, sui vicoli più piccoli. I semi si piantano prima lungo le strade più larghe. Una
+  piazza vale come una strada larga `square_width`, la via di ronda come una larga `ref_width`.
+- Piazze e mura non sono isolati; le mura interrompono le strade (tranne alle porte).
+- Nessun seed proprio: il risultato dipende solo da terreno, urban, roads, walls e parametri.
 
-`lots.json`: `stats` (isolati, lotti, aree di lotti, cortili, verde, strade), `blocks` (`id`, `kind`
+`lots.json`: `stats` (isolati, lotti, aree di lotti, cortili, verde, strade, piazze, mura), `blocks` (`id`, `kind`
 `isolato`/`verde`, `district`, `area`, `lots`, `courtyard`, `density`, `polygon`) e `lots` con `id`,
-`block`, `district`, `area`, `frontage` (blocchi su strada), `road_level` (strada più importante su
-cui si affaccia), `facing` (direzione unitaria verso la strada), `centroid`, `y_min`/`y_max`/`y_mean`,
+`block`, `district`, `area`, `frontage` (blocchi su strada), `road_level` (su cosa si affaccia: `piazza`,
+`arteria`, `secondaria`, `vicolo` o `ronda`, in quest'ordine di priorità), `facing` (direzione unitaria verso la strada), `centroid`, `y_min`/`y_max`/`y_mean`,
 `slope_mean`, `density` e `polygon` (contorno a blocchi, vertici agli angoli delle celle `[x, z]`).
 
 Layer: `lots.lot.u16` (indice in `lots` + 1, 0 = nessuno), `lots.block.u16` (indice in `blocks` + 1),
-`lots.kind.u8` (0 nessuno, 1 strada, 2 lotto, 3 cortile, 4 verde, 5 monumento).
+`lots.kind.u8` (0 nessuno, 1 strada, 2 lotto, 3 cortile, 4 verde, 5 monumento, 6 piazza, 7 mura).
